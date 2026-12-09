@@ -22,13 +22,17 @@ export function parseReviewHubJson(rawText) {
   return { parsed: null, parseOk: false };
 }
 
-export function buildInvariantsAnchor(run) {
+export function buildInvariantsAnchor(run, { compact = false } = {}) {
   const invs = Array.isArray(run.invariants)
     ? run.invariants.filter((s) => String(s || '').trim())
     : [];
   const lines = [];
   lines.push('---');
-  lines.push('## 🔒 本工单架构不变量与反补丁铁律（每步热注入 · 最高优先级）');
+  lines.push(
+    compact
+      ? '## 🔒 当前工单架构不变量（供精简合并对照）'
+      : '## 🔒 本工单架构不变量与反补丁铁律（每步热注入 · 最高优先级）',
+  );
   if (invs.length > 0) {
     invs.forEach((item, idx) => {
       lines.push(`${idx + 1}. ${item}`);
@@ -37,6 +41,9 @@ export function buildInvariantsAnchor(run) {
     lines.push(
       '（当前尚未锁定自定义不变量；请遵循项目 `AGENTS.md` 共享规则单一入口与禁止补丁式修复原则，并在回复 JSON 的 `invariants` 字段提炼 3～5 条一句话架构/边界硬红线——其中**第 1 条须明确当前项目的真实运行环境与非目标边界**，如单人本地工具/单机应用还是高并发多租户服务；勿将验收测试命令、文档同步清单或零散功能细目塞进不变量。）',
     );
+  }
+  if (compact) {
+    return lines.join('\n');
   }
   lines.push('');
   lines.push('**强制反补丁与务实定级检查（无论经过多少轮评审或上下文压缩，评审方与裁决方均须严守）：**');

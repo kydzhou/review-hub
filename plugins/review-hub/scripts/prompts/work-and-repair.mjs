@@ -23,10 +23,17 @@ export function buildExecuteStepPrompt({
   resultFilePath = '',
 }) {
   const isReadOnly = step.writePolicy !== 'workspace-write';
+  const isDesignFinalize = !isReadOnly && step.focus === 'design';
   const hasSeparatedDesigner = Boolean(String(designerLabel || '').trim());
   const lines = [];
   if (isReadOnly) {
     lines.push(`# 工作流总控台 · ${step.name}`);
+  } else if (isDesignFinalize) {
+    lines.push(`# 设计定稿与交接任务 · ${step.name}`);
+    lines.push('');
+    lines.push(
+      '> **本回合目标（设计定稿与交接，非编码实施）**：① 核对上游设计评审结果、关联设计文档与架构不变量；② 仅按需微调设计文档并整理给实施方的精简交接清单（无需改动业务源码或跑代码测试）；③ 核对完成后写入结果 JSON 文件。',
+    );
   } else {
     lines.push(`# 编码实施与验证任务 · ${step.name}`);
     lines.push('');
@@ -44,6 +51,8 @@ export function buildExecuteStepPrompt({
   }
   if (isReadOnly) {
     lines.push('- **权限声明**：本阶段为只读执行模式，请勿改写工作区文件。');
+  } else if (isDesignFinalize) {
+    lines.push('- **权限声明**：你具备文档读写权限，按需微调设计文档并整理给实施方的精简交接清单即可。');
   } else {
     lines.push(
       '- **权限声明**：你已具备完整的工作区文件读写与本地命令执行权限，请直接开始读取文档、编辑代码并运行验证命令。',
@@ -143,21 +152,25 @@ export function buildExecuteStepPrompt({
 
   lines.push('');
   lines.push('## 执行要求');
+  if (isDesignFinalize) {
+    lines.push(
+      '1. 遵循 `AGENTS.md` 与下方架构不变量，确认最终设计定稿、锁定不变量及给实施方的精简交接清单（在 `anti_patch_self_check.notes` 写清关键落点与验收要点，无需在此步改业务源码）。',
+    );
+    lines.push(
+      '2. 若评审过程中发生了实质设计/体验/范围变更，请在 JSON 标 `needs_user_decision: true` 并用大白话列清变更与选项请用户确认；无实质变更则设 `false` 自动交接。',
+    );
+  } else {
+    lines.push(
+      '1. 遵循 `AGENTS.md` 与下方锁定的架构不变量，在唯一拥有者模块落地并补齐直接与相邻回归测试，代码改动后运行项目约定的校验命令（跑测试优先用 `pytest -q --tb=short` 或 `node --test`，避免 `-vv` 刷爆上下文）。',
+    );
+    lines.push(
+      hasSeparatedDesigner
+        ? `2. 若执行中发现与原设计/裁决指令存在真实技术冲突、架构歧义或环境限制导致验证受阻，**不要擅自打补丁硬凑，也不要直接要求用户拍板**，请在回执 JSON 标 \`needs_user_decision: true\` 并在 \`decision_questions\` 写清事实与待核实项，由总控台自动转交「${designerLabel}」核实定调。`
+        : '2. 若执行中发现与原设计/裁决指令存在真实技术冲突，**不要擅自打补丁硬凑**，在回执 JSON 标 `needs_user_decision: true` 并列出清晰选项。',
+    );
+  }
   lines.push(
-    '1. 遵循 `AGENTS.md` 与下方锁定的架构不变量，在唯一拥有者模块落地并补齐直接与相邻回归测试，代码改动后运行项目约定的校验命令。',
-  );
-  lines.push(
-    hasSeparatedDesigner
-      ? `2. 若在执行过程中发现与原设计/裁决指令存在真实技术冲突、架构歧义或环境限制导致验证受阻，**不要擅自打补丁硬凑，也不要直接要求用户拍板**，请在回执 JSON 标 \`needs_user_decision: true\` 并在 \`decision_questions\` 列出清晰事实与待核实项，由总控台自动转交「${designerLabel}」核实定调。`
-      : '2. 若在执行过程中发现与原设计/裁决指令存在真实技术冲突，**不要擅自打补丁硬凑**，在回复末尾 JSON 标 `needs_user_decision: true` 并列出清晰选项。',
-  );
-  lines.push(
-    '3. **测试输出控体积**：跑测试时优先使用精简输出参数（如 `pytest -q --tb=short` 或 `node --test`），避免使用 `-vv` 在失败时把巨型局部变量刷爆上下文。',
-  );
-  lines.push(
-    hasSeparatedDesigner
-      ? `4. **双受众汇报口径**：正文总结与 JSON 的 \`summary\`、\`decision_questions\` 请简明清晰地向设计统筹「${designerLabel}」说明改动完成情况、验证结果或具体阻断点；精确技术落点、验证命令与结果写在 \`anti_patch_self_check.notes\`（总控台会自动转交下游评审），最担心的高风险接缝可填可选 \`review_focus_hints\`，涉及文案/UI/AI 成品时可在可选 \`sample_outputs\` 放 3～6 条真实样张。`
-      : '4. **双受众汇报口径**：正文给用户看的总结、以及 JSON 的 `summary` 和 `decision_questions` 请用**不含代码和函数名的大白话**说明结果与选项；精确改动落点、测试命令与结果写在 `anti_patch_self_check.notes`（总控台会自动提取给下游评审，不会弄脏用户聊天框），高风险接缝可填可选 `review_focus_hints`，涉及文案/UI/AI 成品时可在可选 `sample_outputs` 放 3～6 条真实样张。',
+    '3. **技术明细写回执、聊天框说大白话**：精确改动/交接落点、验证命令与结果写在 `anti_patch_self_check.notes`（总控台会自动转交下游评审），最担心的高风险接缝填可选 `review_focus_hints`，涉及文案/UI/AI 成品时可在可选 `sample_outputs` 放 3～6 条真实样张。',
   );
 
   lines.push('');
@@ -167,14 +180,18 @@ export function buildExecuteStepPrompt({
   const useFileReceipt = Boolean(canWriteResultFile && resultFilePath);
   if (useFileReceipt) {
     const safeResultPath = String(resultFilePath).replace(/\\/g, '/');
-    lines.push('## 第 3 步（收尾）：全部代码改动与验证真实完成后，再记录结果文件');
     lines.push(
-      `1. **收尾再写结果文件**：等你**实际完成上述代码修改并跑完测试验证后**，将实测结果按下方纯 JSON 格式（无 Markdown 围栏，布尔值按真实情况填 true/false）写入：\`${safeResultPath}\`（AgY 使用 \`write_file\` 且设 \`Overwrite: true\`；Codex 直接用本地文件/命令写入并覆盖）。`,
+      isDesignFinalize
+        ? '## 第 3 步（收尾）：设计定稿与交接清单核对完成后，写入结果文件'
+        : '## 第 3 步（收尾）：全部代码改动与验证真实完成后，再记录结果文件',
+    );
+    lines.push(
+      `1. **收尾再写结果文件**：等你**实际完成上述工作后**，将实测结果按下方纯 JSON 格式（无 Markdown 围栏，布尔值按真实情况填 true/false）写入：\`${safeResultPath}\`（AgY 使用 \`write_file\` 且设 \`Overwrite: true\`；Codex 直接用本地文件/命令写入并覆盖）。`,
     );
     lines.push(
       hasSeparatedDesigner
         ? `2. **聊天框回复保持精简**：回复正文**不要粘贴 JSON 代码块**；简明汇报本次实际改了什么、验证结果，或需转交「${designerLabel}」核实的阻断项。`
-        : '2. **聊天框回复严格保持清爽**：给用户的聊天回复里**不要粘贴 JSON 代码块，也不要堆代码或函数名**；直接用大白话向用户汇报本次完成了什么功能/修复、验证是否全部通过。',
+        : '2. **聊天框回复严格保持清爽（大白话优先）**：给用户的聊天回复以及 JSON 的 `summary`、`decision_questions` **不要粘贴 JSON 代码块，也不要堆代码或函数名**；直接用大白话向用户汇报本次结论与需要确认的选项。',
     );
     lines.push('```json');
   } else {
@@ -211,7 +228,11 @@ export function buildExecuteStepPrompt({
   lines.push('```');
   if (!isReadOnly) {
     lines.push('');
-    lines.push('现在请直接开始第 1 步：立即调用工具读取上方关联文档与目标源码，动手完成编码修改与验证。');
+    lines.push(
+      isDesignFinalize
+        ? '现在请先核对关联设计文档与上游评审结果，确认定稿交接清单后写入结果文件。'
+        : '现在请直接开始第 1 步：立即调用工具读取上方关联文档与目标源码，动手完成编码修改与验证。',
+    );
   }
   return lines.join('\n');
 }
@@ -561,7 +582,7 @@ export function buildPreCompactSyncPrompt({
     '2. **架构不变量精简合并（严格控制在 3～6 条，绝不无脑堆长）**：对照下方现有不变量，**合并同类项、剔除已过时或重复的条文**，输出最新最硬的 3～6 条核心约束（每条尽量精炼在一句话以内，且**第 1 条须明确或保留本项目的真实运行环境与非目标边界**），总控台将自动覆盖锁定，供 `/compact` 之后继续热注入防遗忘。',
   );
   lines.push('');
-  lines.push(buildInvariantsAnchor(run));
+  lines.push(buildInvariantsAnchor(run, { compact: true }));
   lines.push('');
   const useFileReceipt = Boolean(canWriteResultFile && resultFilePath);
   if (useFileReceipt) {

@@ -15,6 +15,8 @@ import {
   buildParallelReviewPrompt,
   buildTriageStepPrompt,
   buildExecuteStepPrompt,
+  buildReviewFormatNudgePrompt,
+  buildPreCompactSyncPrompt,
 } from '../scripts/prompts.mjs';
 import {
   ReviewHubStore,
@@ -595,16 +597,44 @@ test('design_ideas: gated to design Round 1 only, optional/non-blocking, passed 
     assert.equal(gatePreview.designIdeas.length, 3);
     assert.equal(gatePreview.designIdeas[0].label, '评审 1');
 
-    // Execute finalize prompt includes ideas block with anti-re-review & anti-silent-direction-change rule
+    // Execute finalize prompt includes ideas block with anti-re-review & anti-silent-direction-change rule,
+    // AND uses clean design-finalization framing (NEVER contradicting with coding instructions!)
     const finalizePromptDirect = buildExecuteStepPrompt({
       run: { id: 'rh-1', title: 'T', invariants: [] },
       step: normalizeStep({ id: 'step_design_finalize', name: 'D 定稿', kind: 'execute', focus: 'design', participants: ['designer'] }, 2),
       upstreamReviewOutcomes: [withIdeas],
     });
+    assert.match(finalizePromptDirect, /# 设计定稿与交接任务/);
+    assert.doesNotMatch(finalizePromptDirect, /编码实施与验证任务|亲自动手编码回合/);
     assert.match(finalizePromptDirect, /💡 评审补充的设计思路（非阻塞参考）/);
     assert.match(finalizePromptDirect, /把三张分散配置收成一张场景表/);
     assert.match(finalizePromptDirect, /不会拉出新一轮复审/);
     assert.match(finalizePromptDirect, /各自有没有采纳/);
+
+    // Pure pre-review-check triage bounce does NOT contradict itself by demanding 100% issue_id coverage
+    const purePreCheckTriage = buildTriageStepPrompt({
+      run: { id: 'rh-1', title: 'T', invariants: [] },
+      step: normalizeStep({ id: 'step_a_triage_fix', name: '修复', kind: 'triage', participants: ['implementer'] }, 1),
+      reviewOutcomes: [],
+      preReviewCheckMarkdown: '## ❌ 送审前本地机检未通过\nSyntaxError',
+    });
+    assert.match(purePreCheckTriage, /送审前机检报错修复/);
+    assert.doesNotMatch(purePreCheckTriage, /必须 100% 覆盖下方全部 `issue_id`/);
+    assert.match(purePreCheckTriage, /"dispositions": \[\]/);
+
+    // Format nudge preserves trigger_scenario and Round-1 design_ideas (absent on Round 2)
+    const nudgeR1 = buildReviewFormatNudgePrompt({ run: { id: 'rh-1', title: 'T' }, step: designStep, iteration: 1 });
+    const nudgeR2 = buildReviewFormatNudgePrompt({ run: { id: 'rh-1', title: 'T' }, step: designStep, iteration: 2 });
+    assert.match(nudgeR1, /trigger_scenario/);
+    assert.match(nudgeR1, /design_ideas/);
+    assert.doesNotMatch(nudgeR2, /design_ideas/);
+
+    // Pre-compact sync uses compact invariants anchor (no bloated code-review anti-patch rules)
+    const compactSync = buildPreCompactSyncPrompt({
+      run: { id: 'rh-1', title: 'T', invariants: ['单机本地使用'] },
+    });
+    assert.match(compactSync, /单机本地使用/);
+    assert.doesNotMatch(compactSync, /控制单文件体量与模块内聚/);
 
     const store = new ReviewHubStore(rt);
 

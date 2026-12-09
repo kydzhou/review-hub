@@ -325,7 +325,11 @@ async function readCodexChatMessages(sessionId, limit, rp) {
       if (text.includes(DIRECT_CHAT_HEADER)) {
         const extracted = extractDirectChatUserTextFromPrompt(text);
         out.push({ role: 'user', tag: '总控台直发', at, ...clipText(extracted || text) });
-      } else if (text.startsWith('# 工作流总控台')) {
+      } else if (
+        text.startsWith('# 工作流总控台') ||
+        text.startsWith('# 编码实施与验证任务') ||
+        text.startsWith('# 设计定稿与交接任务')
+      ) {
         out.push({ role: 'hub', tag: '总控台派发', at, text: summarizeHubPrompt(text), truncated: false });
       } else {
         out.push({ role: 'user', tag: '用户', at, ...clipText(text) });

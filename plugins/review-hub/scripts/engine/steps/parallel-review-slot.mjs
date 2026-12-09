@@ -314,6 +314,7 @@ class ParallelReviewSlotMixin {
       const nudgePromptText = buildReviewFormatNudgePrompt({
         run,
         step,
+        iteration: step.runCount,
         tagPrefix,
         validationErrors: outcome.validationErrors || [],
         attemptNumber: nudgeIdx,
