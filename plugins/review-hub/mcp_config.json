@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "hub": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/scripts/mcp-entry.mjs"
+      ]
+    }
+  }
+}

@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="rhBg" x1="14" y1="14" x2="114" y2="114" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E1B4B"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+    <linearGradient id="rhEdge" x1="24" y1="32" x2="104" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="50%" stop-color="#A78BFA"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+  </defs>
+  <rect x="14" y="14" width="100" height="100" rx="24" fill="url(#rhBg)" stroke="#475569" stroke-width="2.5"/>
+  <path d="M 38 64 L 78 40 M 38 64 L 78 88 M 78 40 L 94 64 L 78 88" stroke="url(#rhEdge)" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="38" cy="64" r="11" fill="#38BDF8" stroke="#F8FAFC" stroke-width="2.5"/>
+  <circle cx="78" cy="40" r="10" fill="#A78BFA" stroke="#F8FAFC" stroke-width="2.5"/>
+  <circle cx="78" cy="88" r="10" fill="#34D399" stroke="#F8FAFC" stroke-width="2.5"/>
+  <circle cx="94" cy="64" r="6.5" fill="#F59E0B" stroke="#F8FAFC" stroke-width="2"/>
+</svg>

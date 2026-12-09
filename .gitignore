@@ -1,0 +1,9 @@
+node_modules/
+_local/
+dist/
+*.log
+.env
+.env.*
+.deploy-stamp.json
+.DS_Store
+Thumbs.db

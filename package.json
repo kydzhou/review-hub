@@ -1,0 +1,13 @@
+{
+  "name": "agy-plugins-workspace",
+  "version": "2.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "node ./scripts/check-syntax.mjs",
+    "build:ui": "node ./scripts/build-all-ui.mjs",
+    "test": "node --test --test-timeout=20000 ./plugins/review-hub/tests/*.test.mjs",
+    "deploy:local": "node ./scripts/deploy-local.mjs",
+    "pack:release": "node ./scripts/pack-release.mjs"
+  }
+}

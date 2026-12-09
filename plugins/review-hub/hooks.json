@@ -1,0 +1,11 @@
+{
+  "review-hub-smart-sound": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ./scripts/agy-stop-sound-hook.mjs",
+        "timeout": 8
+      }
+    ]
+  }
+}

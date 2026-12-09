@@ -1,0 +1,12 @@
+{
+  "name": "context-meter",
+  "displayName": "Context Meter",
+  "version": "1.2.0",
+  "description": "极简秒开的 Antigravity 上下文容量监控（单条尾读、75%/90% 水位预警），达到 75% 时自动行内零 token 提醒，默认隐藏子代理。",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "打开上下文监控查看当前对话容量",
+    "打开上下文总览查看高水位主对话",
+    "检查哪些主对话已超过 75% 预警线"
+  ]
+}

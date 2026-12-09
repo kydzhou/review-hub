@@ -1,0 +1,7 @@
+{
+  "display_name": "Review Hub Orchestrator",
+  "description": "多代理双评审总控台后台调度器：驱动 AgY 对话（agentapi）与 Codex（codex.exe）、运行状态机并落盘工单。",
+  "command": "node",
+  "args": ["../../scripts/orchestrator-entry.mjs"],
+  "restart_policy": "always"
+}
