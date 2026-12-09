@@ -5,6 +5,7 @@ import {
 } from '../../paths.mjs';
 import { parseReviewHubJson } from '../../prompts.mjs';
 import { redactRawSessionUuids } from '../live-and-blind.mjs';
+import { classifyReviewIssuesForFocus, resolveHistoryReviewFocus } from './roles-and-sidebar.mjs';
 
 // =============================================================================
 // Model/Host Safe Projections, Verified Handoff & Closing Audit Summary
@@ -485,13 +486,15 @@ export function buildClosingAuditSummaryMarkdown(run) {
       if (h.completedAt) lines.push(`- **完成时间**：${h.completedAt}`);
 
       if (h.kind === 'parallel_review' && Array.isArray(h.reviewers)) {
+        const revFocus = resolveHistoryReviewFocus(run, h);
         for (const r of h.reviewers) {
           const carriedTag = r.carriedPass ? `（沿用第 ${r.carriedFromIteration || 1} 轮通过）` : '';
-          const p2Count = (r.issues || []).filter(
-            (i) => !['P0', 'P1'].includes(String(i?.severity || '').toUpperCase()),
-          ).length;
+          const cls = classifyReviewIssuesForFocus(r.issues || [], revFocus);
+          const blk = Array.isArray(r.issues) && r.issues.length > 0 ? cls.blockingCount : r.blockingCount || 0;
+          const advTag = cls.advisoryP1Count > 0 ? ` · 重点提醒 ${cls.advisoryP1Count}` : '';
+          const p2Tag = cls.p2Count > 0 ? ` · 非阻塞备忘 ${cls.p2Count}` : '';
           lines.push(
-            `- **${r.label || r.participantId}**（\`${r.modelDisplay || r.provider || ''}\`）：结论 \`${r.verdict}\`${carriedTag} · 补丁风险 \`${r.patchRisk || 'none'}\` · 阻塞项 ${r.blockingCount || 0}${p2Count > 0 ? ` · 非阻塞备忘 ${p2Count}` : ''}`,
+            `- **${r.label || r.participantId}**（\`${r.modelDisplay || r.provider || ''}\`）：结论 \`${r.verdict}\`${carriedTag} · 补丁风险 \`${r.patchRisk || 'none'}\` · ${revFocus === 'design' ? 'P0阻塞项' : '阻塞项'} ${blk}${advTag}${p2Tag}`,
           );
           if (r.summary) lines.push(`  - 总结：${r.summary}`);
           if (Array.isArray(r.verificationCoverage) && r.verificationCoverage.length > 0) {

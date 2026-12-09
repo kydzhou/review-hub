@@ -12,6 +12,8 @@ import {
 import { resolveEffectiveTriageMode, resolveEffectiveWritePolicy } from '../schema-and-policy.mjs';
 import {
   resolveDesignerEscalationTarget,
+  resolveHistoryReviewFocus,
+  isCleanReviewerPass,
   validateStructuredReceipt,
   readStructuredResult,
   getVerifiedRunHandoffMaterial,
@@ -731,8 +733,9 @@ class WorkStepsMixin {
     const hasReviewStepInWorkflow = (run.steps || []).some((s) => s.kind === 'parallel_review');
     let reviewOutcomeStatus = 'not_run';
     if (latestReview && Array.isArray(latestReview.reviewers) && latestReview.reviewers.length > 0) {
-      const allPassed = latestReview.reviewers.every(
-        (r) => r.parseOk && r.verdict === 'pass' && (r.blockingCount || 0) === 0 && !r.needsUserDecision,
+      const latestReviewFocus = resolveHistoryReviewFocus(run, latestReview);
+      const allPassed = latestReview.reviewers.every((r) =>
+        isCleanReviewerPass(r, { focus: latestReviewFocus }),
       );
       reviewOutcomeStatus = allPassed ? 'passed' : 'issues_remaining';
     } else if (hasReviewStepInWorkflow) {

@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import { formatCodexModelDisplay } from '../../paths.mjs';
 import { parseReviewHubJson, normalizeDesignIdeasList } from '../../prompts.mjs';
+import { isIssueBlockingForFocus, classifyReviewIssuesForFocus } from './roles-and-sidebar.mjs';
 
 // =============================================================================
 // Structured Receipt Validation, Settlement Boundaries & Repair Eligibility
@@ -8,7 +9,7 @@ import { parseReviewHubJson, normalizeDesignIdeasList } from '../../prompts.mjs'
 
 export const MAX_DESIGNER_ESCALATION_LOOPS = 5;
 
-export function validateStructuredReceipt(stepKind, parsed, { expectedIssueIds = null } = {}) {
+export function validateStructuredReceipt(stepKind, parsed, { expectedIssueIds = null, focus = 'code' } = {}) {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return { valid: false, errors: ['缺少合法 JSON 对象'] };
   }
@@ -28,7 +29,7 @@ export function validateStructuredReceipt(stepKind, parsed, { expectedIssueIds =
         else if (seenIds.has(id)) errors.push(`单评审内问题 ID 重复：${id}`);
         else seenIds.add(id);
       }
-      const hasBlocking = parsed.issues.some((i) => ['P0', 'P1'].includes(String(i?.severity || '').toUpperCase()));
+      const hasBlocking = parsed.issues.some((i) => isIssueBlockingForFocus(i, focus));
       if (parsed.verdict === 'pass' && (hasBlocking || parsed.patch_risk === 'confirmed_patch' || parsed.needs_user_decision)) {
         errors.push('verdict=pass 与阻塞项/confirmed_patch/needs_user_decision 冲突');
       }
@@ -652,9 +653,11 @@ export function evaluateReceiptRepairEligibility({
   };
 }
 
-export function normalizeReviewerOutcome(label, endpoint, rawReply, { tagPrefix = '' } = {}) {
+export function normalizeReviewerOutcome(label, endpoint, rawReply, { tagPrefix = '', focus = 'code' } = {}) {
   const { parsed, parseOk: jsonOk } = parseReviewHubJson(rawReply);
-  const receiptCheck = jsonOk ? validateStructuredReceipt('parallel_review', parsed) : { valid: false, errors: ['无法解析 JSON'] };
+  const receiptCheck = jsonOk
+    ? validateStructuredReceipt('parallel_review', parsed, { focus })
+    : { valid: false, errors: ['无法解析 JSON'] };
   const parseOk = Boolean(jsonOk && receiptCheck.valid);
 
   const issues = Array.isArray(parsed?.issues)
@@ -678,7 +681,7 @@ export function normalizeReviewerOutcome(label, endpoint, rawReply, { tagPrefix 
       ? 'suspect'
       : 'none';
 
-  const blockingIssues = issues.filter((i) => i.severity === 'P0' || i.severity === 'P1');
+  const { blockingIssues } = classifyReviewIssuesForFocus(issues, focus);
   let verdict = parsed?.verdict;
   if (!parseOk) {
     verdict = 'needs_user_decision';
@@ -695,7 +698,7 @@ export function normalizeReviewerOutcome(label, endpoint, rawReply, { tagPrefix 
         .slice(0, 12)
     : [];
 
-  const designIdeas = normalizeDesignIdeasList(parsed?.design_ideas ?? parsed?.designIdeas, { maxItems: 3 });
+  const designIdeas = normalizeDesignIdeasList(parsed?.design_ideas ?? parsed?.designIdeas, { maxItems: 4 });
 
   return {
     participantId: endpoint.id,

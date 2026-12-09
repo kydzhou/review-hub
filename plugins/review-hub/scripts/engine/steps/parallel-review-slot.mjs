@@ -111,7 +111,7 @@ class ParallelReviewSlotMixin {
           stableLabel,
           { ...ep, label: stableLabel, sessionId: recovered.sessionId || ep.sessionId },
           recovered.replyText,
-          { tagPrefix },
+          { tagPrefix, focus: step.focus || 'code' },
         ),
       };
     }
@@ -282,6 +282,7 @@ class ParallelReviewSlotMixin {
     let winningExecId = executionId;
     let outcome = normalizeReviewerOutcome(ep.label, { ...ep, sessionId: res.sessionId || ep.sessionId }, res.replyText, {
       tagPrefix,
+      focus: step.focus || 'code',
     });
 
     // Bounded in-place strictly read-only format nudge (default up to 2 tries):
@@ -370,7 +371,7 @@ class ParallelReviewSlotMixin {
           ep.label,
           { ...nudgeEp, sessionId: initialSessionId },
           nudgeRes.replyText,
-          { tagPrefix },
+          { tagPrefix, focus: step.focus || 'code' },
         );
         if (nextOutcome.parseOk) {
           await this.store

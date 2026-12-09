@@ -984,8 +984,8 @@ test('All 8 presets validate cleanly and design_led_full auto-dispatches unless 
               JSON.stringify({
                 verdict: 'issues_found',
                 patch_risk: 'none',
-                issues: [{ id: `${role}-1`, severity: 'P1', title: '边界流程需补充说明' }],
-                summary: '发现 1 项设计边界待补',
+                issues: [{ id: `${role}-1`, severity: 'P0', title: '核心状态模型与旧存档迁移冲突' }],
+                summary: '发现 1 项 P0 架构硬伤待修订',
               }) +
               '\n```',
           };

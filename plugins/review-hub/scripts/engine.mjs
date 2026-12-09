@@ -18,6 +18,7 @@ export {
 export {
   DISPATCH_ACTIONS,
   DEFAULT_REVIEW_MAX_LOOPS,
+  DEFAULT_DESIGN_REVIEW_MAX_LOOPS,
   resolveParticipantCreationOrigin,
   resolveHighestAgyModelVariant,
   enforceHighestReviewerThinking,
@@ -36,6 +37,10 @@ export {
   resolvePrimaryOwnerParticipantId,
   resolveDesignerEscalationTarget,
   getEffectiveStepParticipantIds,
+  getBlockingSeveritiesForFocus,
+  isIssueBlockingForFocus,
+  classifyReviewIssuesForFocus,
+  resolveHistoryReviewFocus,
   validateStructuredReceipt,
   normalizeReviewerOutcome,
   deduplicateRoundIssueIds,

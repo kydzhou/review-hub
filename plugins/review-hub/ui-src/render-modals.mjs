@@ -8,6 +8,8 @@ import {
   getActionMeta,
   getPatchRiskMeta,
   detectDraftReviewerMode,
+  classifyReviewIssuesForFocus,
+  resolveHistoryReviewFocus,
 } from './ui-logic.mjs';
 import {
   state,
@@ -86,20 +88,23 @@ export function renderMoreModalView(run) {
                   const antiPatchNotes = String(h.parsed?.anti_patch_self_check?.notes || '').trim();
                   const workExtraCount =
                     focusHints.length + sampleOutputs.length + (antiPatchNotes ? 1 : 0);
-                  const revBlockingCount =
+                  const revFocus = h.kind === 'parallel_review' ? resolveHistoryReviewFocus(run, h) : 'code';
+                  const revIssueTotals =
                     h.kind === 'parallel_review'
                       ? revs.reduce(
-                          (s, r) =>
-                            s +
-                            (r.issues || []).filter((i) => ['P0', 'P1'].includes(String(i?.severity || '').toUpperCase()))
-                              .length,
-                          0,
+                          (acc, r) => {
+                            const cls = classifyReviewIssuesForFocus(r.issues || [], revFocus);
+                            acc.blocking += cls.blockingCount;
+                            acc.advisoryP1 += cls.advisoryP1Count;
+                            acc.p2 += cls.p2Count;
+                            return acc;
+                          },
+                          { blocking: 0, advisoryP1: 0, p2: 0 },
                         )
-                      : 0;
-                  const revP2Count =
-                    h.kind === 'parallel_review'
-                      ? Math.max(0, revs.reduce((s, r) => s + (r.issues?.length || 0), 0) - revBlockingCount)
-                      : 0;
+                      : { blocking: 0, advisoryP1: 0, p2: 0 };
+                  const revBlockingCount = revIssueTotals.blocking;
+                  const revAdvisoryP1Count = revIssueTotals.advisoryP1;
+                  const revP2Count = revIssueTotals.p2;
                   const revDesignIdeasCount =
                     h.kind === 'parallel_review'
                       ? revs.reduce(
@@ -109,7 +114,7 @@ export function renderMoreModalView(run) {
                       : 0;
                   const detailCount =
                     h.kind === 'parallel_review'
-                      ? revBlockingCount + revP2Count + revDesignIdeasCount
+                      ? revBlockingCount + revAdvisoryP1Count + revP2Count + revDesignIdeasCount
                       : h.kind === 'pre_review_check'
                         ? h.outputTail
                           ? 1
@@ -126,6 +131,7 @@ export function renderMoreModalView(run) {
                       ? (() => {
                           const parts = [];
                           if (revBlockingCount > 0) parts.push(`${revBlockingCount} 阻塞`);
+                          if (revAdvisoryP1Count > 0) parts.push(`${revAdvisoryP1Count} 提醒`);
                           if (revP2Count > 0) parts.push(`${revP2Count} 备忘`);
                           if (revDesignIdeasCount > 0) parts.push(`${revDesignIdeasCount} 思路`);
                           return parts.length > 0 ? `展开明细 (${parts.join(' · ')})` : '展开明细 (0 问题)';
@@ -168,19 +174,19 @@ export function renderMoreModalView(run) {
                                    const vm = getVerdictMeta(r.verdict);
                                    const pm = getPatchRiskMeta(r.patchRisk);
                                    const allIssues = Array.isArray(r.issues) ? r.issues : [];
-                                   const blockingIssues = allIssues.filter((iss) =>
-                                     ['P0', 'P1'].includes(String(iss?.severity || '').toUpperCase()),
-                                   );
-                                   const p2Issues = allIssues.filter(
-                                     (iss) => !['P0', 'P1'].includes(String(iss?.severity || '').toUpperCase()),
-                                   );
+                                   const cls = classifyReviewIssuesForFocus(allIssues, revFocus);
+                                   const primaryIssues = [...cls.blockingIssues, ...cls.advisoryP1Issues];
+                                   const p2Issues = cls.p2Issues;
                                    const designIdeas = Array.isArray(r.designIdeas)
                                      ? r.designIdeas.map((s) => String(s || '').trim()).filter(Boolean)
                                      : [];
-                                   const renderIssueCard = (iss) => `
+                                   const renderIssueCard = (iss) => {
+                                     const isDesignP1 =
+                                       revFocus === 'design' && String(iss?.severity || '').toUpperCase() === 'P1';
+                                     return `
                                      <div class="issue-card">
                                        <div class="bar-group" style="gap:5px;">
-                                         <span class="pill ${iss.severity === 'P0' ? 'critical' : iss.severity === 'P1' ? 'warning' : ''}">${esc(iss.severity)}</span>
+                                         <span class="pill ${iss.severity === 'P0' ? 'critical' : iss.severity === 'P1' ? 'warning' : ''}">${esc(isDesignP1 ? 'P1 · 提醒' : iss.severity)}</span>
                                          <strong>${esc(iss.id)} · ${esc(iss.title)}</strong>
                                        </div>
                                        ${iss.trigger_scenario ? `<div style="font-size:11.5px;"><strong>正常触发场景：</strong>${esc(iss.trigger_scenario)}</div>` : ''}
@@ -188,6 +194,7 @@ export function renderMoreModalView(run) {
                                        ${iss.suggestion ? `<div><strong>建议：</strong>${esc(iss.suggestion)}</div>` : ''}
                                      </div>
                                    `;
+                                   };
                                    return `
                                      <div class="slot-card">
                                        <div class="slot-head">
@@ -209,7 +216,7 @@ export function renderMoreModalView(run) {
                                               </div>`
                                            : ''
                                        }
-                                       ${blockingIssues.map(renderIssueCard).join('')}
+                                       ${primaryIssues.map(renderIssueCard).join('')}
                                        ${
                                          p2Issues.length > 0
                                            ? `<details style="margin-top:4px;font-size:11.5px;">

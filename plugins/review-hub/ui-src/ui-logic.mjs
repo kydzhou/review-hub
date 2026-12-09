@@ -32,6 +32,8 @@ export {
   getLatestGatePreview,
   getParticipantCardStatus,
   getParticipantActivityView,
+  classifyReviewIssuesForFocus,
+  resolveHistoryReviewFocus,
 } from './logic/card-projections.mjs';
 
 export {

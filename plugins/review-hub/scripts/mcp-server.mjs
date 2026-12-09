@@ -291,7 +291,7 @@ server.registerTool(
   {
     title: '创建待启动工作流草案',
     description:
-      '创建待启动工作流草案（draft），绝不自动执行。内置预设仅评审与人工闸门只读，D/A 全部可写并以显式 triageMode / delegateTargetStepId 区分职责；请严格按三档对号入座选型（高危/核心状态/跨多域必须双盲重审；设计已定选 design_ready_impl/fast_code_review；局部 UI、独立小功能、单点修复等常规改动必须主动选单 AgY 快审 impl_quick_review 或 quick_single_review，严禁小活儿惯性开 8 步 design_led_full），并在 rationale 开头写明「【高危重审】/【中档双审】/【常规轻量】」理由；并行评审槽位默认选用所选模型最高思考强度（单评委轻量流允许 maxLoops=2）；Codex 槽位可按需传 serviceTier（"fast"/"ultrafast"）控制单对话速度；invariants 须写 3～5 条一句话架构/边界硬红线（第 1 条声明真实运行环境与非目标边界）；涉及文案文风、UI 体感或大批量内容扩写优先选用 sample_gated_batch。',
+      '创建待启动工作流草案（draft），绝不自动执行。内置预设仅评审与人工闸门只读，D/A 全部可写并以显式 triageMode / delegateTargetStepId 区分职责；请严格按三档对号入座选型（高危/核心状态/跨多域必须双盲重审；设计已定选 design_ready_impl/fast_code_review；局部 UI、独立小功能、单点修复等常规改动必须主动选单 AgY 快审 impl_quick_review 或 quick_single_review，严禁小活儿惯性开 8 步 design_led_full），并在 rationale 开头写明「【高危重审】/【中档双审】/【常规轻量】」理由；并行评审槽位默认选用所选模型最高思考强度（单评委轻量流与设计评审 focus="design" 均允许 maxLoops=2，设计阶段仅 P0/补丁架构阻塞最多复审 1 次）；Codex 槽位可按需传 serviceTier（"fast"/"ultrafast"）控制单对话速度；invariants 须写 3～5 条一句话架构/边界硬红线（第 1 条声明真实运行环境与非目标边界）；涉及文案文风、UI 体感或大批量内容扩写优先选用 sample_gated_batch。',
     inputSchema: z.object({
       title: z.string().describe('工单标题'),
       goal: z.string().optional().describe('任务目标与范围说明'),

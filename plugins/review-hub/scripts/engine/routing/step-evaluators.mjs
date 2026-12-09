@@ -4,7 +4,10 @@ import {
   resolveEffectiveTriageMode,
   resolveEffectiveDelegateTargetStepId,
 } from '../schema-and-policy.mjs';
-import { resolveDesignerEscalationTarget } from './roles-and-sidebar.mjs';
+import {
+  resolveDesignerEscalationTarget,
+  classifyReviewIssuesForFocus,
+} from './roles-and-sidebar.mjs';
 import {
   MAX_DESIGNER_ESCALATION_LOOPS,
   validateStructuredReceipt,
@@ -89,16 +92,29 @@ export function evaluateBackEdgeLoopLimit(targetStep, { sourceStep = null, allSt
 
 /**
  * Single authoritative clean-pass predicate for a single reviewer outcome.
- * Shared by `evaluateParallelReviewStep` and `resolveParallelReviewSkipPlan`.
+ * Shared by `evaluateParallelReviewStep`, `resolveParallelReviewSkipPlan`, and `_runHandoffStep`.
+ *
+ * Focus-aware Route B rule for `design`:
+ * - ONLY `P0` fatal flaws, `confirmed_patch`, or unspecified empty-issue `issues_found` block design!
+ * - `P1` reminders, `P2` notes, and `design_ideas` pass straight to Designer D without re-review loops.
+ * - When `allowDesignNeedsUserPass` is true (`evaluateParallelReviewStep`), design-stage `needs_user_decision`
+ *   also routes directly to Designer D (`step_design_finalize`) to present options to the user without looping.
  */
-export function isCleanReviewerPass(r) {
+export function isCleanReviewerPass(r, { focus = '', allowDesignNeedsUserPass = false } = {}) {
+  if (!r || r.parseOk === false || r.patchRisk === 'confirmed_patch') return false;
+  const effFocus = String(focus || '').trim().toLowerCase();
+  if (effFocus === 'design') {
+    const issues = Array.isArray(r.issues) ? r.issues : [];
+    const { blockingCount: p0Count } = classifyReviewIssuesForFocus(issues, 'design');
+    const hasUnspecifiedBlock = r.verdict === 'issues_found' && issues.length === 0;
+    const legacyBlockingWithoutIssues = issues.length === 0 && (Number(r.blockingCount) || 0) > 0;
+    if (p0Count > 0 || hasUnspecifiedBlock || legacyBlockingWithoutIssues) return false;
+    return allowDesignNeedsUserPass || !r.needsUserDecision;
+  }
   return Boolean(
-    r &&
-      r.parseOk !== false &&
-      r.verdict === 'pass' &&
+    r.verdict === 'pass' &&
       (Number(r.blockingCount) || 0) === 0 &&
-      !r.needsUserDecision &&
-      r.patchRisk !== 'confirmed_patch',
+      !r.needsUserDecision,
   );
 }
 
@@ -200,7 +216,8 @@ export function resolveParallelReviewSkipPlan(
   }
 
   // Never skip when all current reviewers already passed in the prior round (e.g. gate rejection return)
-  if (allPids.every((pid) => isCleanReviewerPass(prevByPid.get(pid)))) {
+  const stepFocus = step?.focus || 'code';
+  if (allPids.every((pid) => isCleanReviewerPass(prevByPid.get(pid), { focus: stepFocus }))) {
     return fullPlan('prior_round_all_passed');
   }
 
@@ -229,7 +246,7 @@ export function resolveParallelReviewSkipPlan(
     const ep = run?.participants?.[pid] || null;
     const isSkippablePass =
       Boolean(prevRev) &&
-      isCleanReviewerPass(prevRev) &&
+      isCleanReviewerPass(prevRev, { focus: stepFocus }) &&
       (!prevRev.patchRisk || prevRev.patchRisk === 'none');
 
     let configChanged = !ep;
@@ -336,21 +353,36 @@ export function evaluateParallelReviewStep({
     };
   }
 
-  const totalBlocking = reviewers.reduce((sum, r) => sum + r.blockingCount, 0);
+  const stepFocus = String(step?.focus || 'code').trim().toLowerCase();
+  const isDesignStep = stepFocus === 'design';
+  const totalBlocking = reviewers.reduce((sum, r) => {
+    const issues = Array.isArray(r.issues) ? r.issues : [];
+    if (issues.length > 0) return sum + classifyReviewIssuesForFocus(issues, stepFocus).blockingCount;
+    return sum + (Number(r.blockingCount) || 0);
+  }, 0);
+  const totalAdvisoryP1 = isDesignStep
+    ? reviewers.reduce((sum, r) => sum + classifyReviewIssuesForFocus(r.issues || [], 'design').advisoryP1Count, 0)
+    : 0;
   const anyNeedsUser = reviewers.some((r) => r.needsUserDecision || r.verdict === 'needs_user_decision');
   const allPass =
     reviewers.length > 0 &&
     confirmedPatchRevs.length === 0 &&
-    reviewers.every((r) => isCleanReviewerPass(r));
+    reviewers.every((r) =>
+      isCleanReviewerPass(r, { focus: stepFocus, allowDesignNeedsUserPass: isDesignStep }),
+    );
 
   if (allPass) {
+    const designAdvisoryNote =
+      isDesignStep && (totalAdvisoryP1 > 0 || anyNeedsUser)
+        ? `（无 P0 阻塞与补丁架构${totalAdvisoryP1 > 0 ? `，附 ${totalAdvisoryP1} 条 P1 重点提醒` : ''}${anyNeedsUser ? '，含待用户拍板分歧' : ''}，直通设计方定稿吸收）`
+        : '';
     if (step.onPass === 'complete') {
       return {
         action: 'complete',
         passed: true,
         isReviewRejection: false,
         consecutiveRejectCount: 0,
-        pauseReason: `阶段「${step.name}」全部通过（0 阻塞项、无补丁味告警）`,
+        pauseReason: `阶段「${step.name}」全部通过（0 阻塞项、无补丁味告警）${designAdvisoryNote}`,
         details: '工作流已顺利通过所有评审节点。',
       };
     }
@@ -361,7 +393,7 @@ export function evaluateParallelReviewStep({
         passed: true,
         isReviewRejection: false,
         consecutiveRejectCount: 0,
-        details: `阶段「${step.name}」全部通过，按流转规则跳转下一步。`,
+        details: `阶段「${step.name}」通过${designAdvisoryNote}，按流转规则跳转下一步。`,
       };
     }
     return {
@@ -369,7 +401,7 @@ export function evaluateParallelReviewStep({
       passed: true,
       isReviewRejection: false,
       consecutiveRejectCount: 0,
-      details: `阶段「${step.name}」全部通过，进入下一阶段。`,
+      details: `阶段「${step.name}」通过${designAdvisoryNote}，进入下一阶段。`,
     };
   }
 

@@ -14,6 +14,10 @@ export {
   shouldAutoHideManagedSession,
   resolveDesignerEscalationTarget,
   getEffectiveStepParticipantIds,
+  getBlockingSeveritiesForFocus,
+  isIssueBlockingForFocus,
+  classifyReviewIssuesForFocus,
+  resolveHistoryReviewFocus,
 } from './routing/roles-and-sidebar.mjs';
 
 export {

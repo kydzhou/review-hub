@@ -239,6 +239,7 @@ export function normalizeParticipant(
 }
 
 export const DEFAULT_REVIEW_MAX_LOOPS = 5;
+export const DEFAULT_DESIGN_REVIEW_MAX_LOOPS = 2;
 
 function collectLoopTargetStepIds(rawSteps = []) {
   const ids = new Set();
@@ -256,9 +257,11 @@ function collectLoopTargetStepIds(rawSteps = []) {
 /**
  * Single authoritative floor for AI-proposed dual/multi-reviewer & loop-target `maxLoops`
  * (`review_hub_propose_workflow` / `review_hub_update_workflow`, unless `allowLowerReviewMaxLoops === true`):
- * Keeps dual-blind reviews at >=5 loops so they don't prematurely pause before converging, while
- * cleanly allowing explicit single-reviewer lightweight steps (`participants.length === 1`, e.g.
- * `quick_single_review` / `impl_quick_review` / custom 1-reviewer flows) to stay at `maxLoops: 2`.
+ * Keeps code/prose dual-blind reviews at >=5 loops so they don't prematurely pause before converging, while
+ * cleanly allowing:
+ * - explicit single-reviewer lightweight steps (`participants.length === 1`, e.g. `quick_single_review` / `impl_quick_review`)
+ * - design-phase review steps (`focus === 'design'`, Route B: P0-only blocking, max 1 re-check = `maxLoops: 2`)
+ * and their companion triage steps to stay at `maxLoops: 2`.
  */
 export function enforceMinReviewMaxLoops(steps = [], { minLoops = DEFAULT_REVIEW_MAX_LOOPS } = {}) {
   if (!Array.isArray(steps) || steps.length === 0) {
@@ -270,14 +273,15 @@ export function enforceMinReviewMaxLoops(steps = [], { minLoops = DEFAULT_REVIEW
       .trim()
       .replace(/[^a-zA-Z0-9_-]/g, '_');
 
-  const singleReviewerStepIds = new Set();
+  const exemptLowLoopReviewStepIds = new Set();
   steps.forEach((rawS, idx) => {
-    if (
-      rawS?.kind === 'parallel_review' &&
+    if (rawS?.kind !== 'parallel_review') return;
+    const isSingleReviewer =
       Array.isArray(rawS.participants) &&
-      rawS.participants.map((p) => String(p || '').trim()).filter(Boolean).length === 1
-    ) {
-      singleReviewerStepIds.add(cleanStepId(rawS, idx));
+      rawS.participants.map((p) => String(p || '').trim()).filter(Boolean).length === 1;
+    const isDesignReview = String(rawS.focus || '').trim().toLowerCase() === 'design';
+    if (isSingleReviewer || isDesignReview) {
+      exemptLowLoopReviewStepIds.add(cleanStepId(rawS, idx));
     }
   });
 
@@ -286,14 +290,14 @@ export function enforceMinReviewMaxLoops(steps = [], { minLoops = DEFAULT_REVIEW
   const out = steps.map((rawS, idx) => {
     if (!rawS || typeof rawS !== 'object') return rawS;
     const cleanId = cleanStepId(rawS, idx);
-    if (singleReviewerStepIds.has(cleanId)) {
+    if (exemptLowLoopReviewStepIds.has(cleanId)) {
       return rawS;
     }
     const rawLoopTarget = rawS.loopTargetStepId ? String(rawS.loopTargetStepId).trim() : '';
-    const isSingleReviewCompanion = Boolean(
-      rawS.kind !== 'parallel_review' && rawLoopTarget && singleReviewerStepIds.has(rawLoopTarget),
+    const isExemptReviewCompanion = Boolean(
+      rawS.kind !== 'parallel_review' && rawLoopTarget && exemptLowLoopReviewStepIds.has(rawLoopTarget),
     );
-    if (isSingleReviewCompanion) {
+    if (isExemptReviewCompanion) {
       return rawS;
     }
     const isProtectedLoopStep = rawS.kind === 'parallel_review' || loopTargetIds.has(cleanId);
@@ -347,14 +351,13 @@ export function normalizeStep(raw = {}, idx = 0, { isLoopTarget = false } = {}) 
           : null;
   }
 
-  const maxLoops = Math.max(
-    1,
-    Math.min(
-      10,
-      Number(raw.maxLoops) ||
-        (kind === 'parallel_review' || kind === 'triage' || raw.loopTargetStepId || isLoopTarget ? 5 : 1),
-    ),
-  );
+  const defaultLoops =
+    focus === 'design' && (kind === 'parallel_review' || kind === 'triage')
+      ? DEFAULT_DESIGN_REVIEW_MAX_LOOPS
+      : kind === 'parallel_review' || kind === 'triage' || raw.loopTargetStepId || isLoopTarget
+        ? DEFAULT_REVIEW_MAX_LOOPS
+        : 1;
+  const maxLoops = Math.max(1, Math.min(10, Number(raw.maxLoops) || defaultLoops));
   const status = ['pending', 'running', 'passed', 'done', 'paused', 'skipped', 'error'].includes(raw.status)
     ? raw.status
     : 'pending';

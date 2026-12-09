@@ -194,3 +194,62 @@ export function getEffectiveStepParticipantIds(run, step) {
   }
   return Array.isArray(step.participants) ? step.participants : [];
 }
+
+// =============================================================================
+// Single Authoritative Focus-Aware Review Severity Classifier (Engine + UI)
+// =============================================================================
+
+/**
+ * Single authoritative blocking severity list by review `focus`:
+ * - `design`: ONLY `P0` fatal flaws (plus `confirmed_patch`) block and trigger a re-review loop (max 1 re-check);
+ *   `P1` reminders and `P2` notes flow straight to Designer D without blocking!
+ * - `code` / `prose` / default: both `P0` and `P1` block.
+ */
+export function getBlockingSeveritiesForFocus(focus = 'code') {
+  return String(focus || '').trim().toLowerCase() === 'design' ? ['P0'] : ['P0', 'P1'];
+}
+
+export function isIssueBlockingForFocus(issue, focus = 'code') {
+  const sev = String(issue?.severity || '').trim().toUpperCase();
+  return getBlockingSeveritiesForFocus(focus).includes(sev);
+}
+
+/**
+ * Classifies reviewer issues into blocking vs non-blocking reminders/notes by `focus`.
+ * Pure & browser-safe so backend evaluators, closing audit summaries, participant cards,
+ * and history modals all share ONE exact definition with zero drift.
+ */
+export function classifyReviewIssuesForFocus(issues = [], focus = 'code') {
+  const isDesign = String(focus || '').trim().toLowerCase() === 'design';
+  const blockingIssues = [];
+  const advisoryP1Issues = [];
+  const p2Issues = [];
+  for (const iss of Array.isArray(issues) ? issues : []) {
+    const sev = String(iss?.severity || '').trim().toUpperCase();
+    if (sev === 'P0') {
+      blockingIssues.push(iss);
+    } else if (sev === 'P1') {
+      if (isDesign) advisoryP1Issues.push(iss);
+      else blockingIssues.push(iss);
+    } else {
+      p2Issues.push(iss);
+    }
+  }
+  return {
+    blockingIssues,
+    advisoryP1Issues,
+    p2Issues,
+    blockingCount: blockingIssues.length,
+    advisoryP1Count: advisoryP1Issues.length,
+    p2Count: p2Issues.length,
+  };
+}
+
+export function resolveHistoryReviewFocus(run, historyEntry) {
+  if (historyEntry?.focus) return String(historyEntry.focus).trim().toLowerCase();
+  if (historyEntry?.stepId && Array.isArray(run?.steps)) {
+    const matched = run.steps.find((s) => s?.id === historyEntry.stepId);
+    if (matched?.focus) return String(matched.focus).trim().toLowerCase();
+  }
+  return 'code';
+}

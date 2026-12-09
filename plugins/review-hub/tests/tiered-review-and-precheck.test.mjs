@@ -530,7 +530,7 @@ test('design_ideas: gated to design Round 1 only, optional/non-blocking, passed 
     const pProseR1 = buildParallelReviewPrompt({ run: { id: 'rh-1', title: 'T', invariants: [] }, step: proseStep, iteration: 1 });
 
     assert.match(pDesignR1, /design_ideas/);
-    assert.match(pDesignR1, /0～3 条/);
+    assert.match(pDesignR1, /0～4 条/);
     assert.match(pDesignR1, /绝不因为设计建议把 `verdict` 判成不通过/);
     assert.doesNotMatch(pDesignR2, /design_ideas/);
     assert.doesNotMatch(pCodeR1, /design_ideas/);
@@ -557,10 +557,12 @@ test('design_ideas: gated to design Round 1 only, optional/non-blocking, passed 
           '把三张分散配置收成一张场景表，增删剧情更顺手',
           { title: '互动彩蛋', idea: '在酒馆加一句随好感度变化的动态问候，体验更有活人感' },
           '复用已有计时器状态，省掉新字段',
-          '第 4 条应自动截断不超 3 条',
+          '把重复确认合并成一次轻预览，交互更顺手',
+          '第 5 条应自动截断不超 4 条',
         ],
         summary: '架构稳固通过，附带几条灵感思路',
       }),
+      { focus: 'design' },
     );
     assert.equal(withIdeas.parseOk, true);
     assert.equal(withIdeas.verdict, 'pass');
@@ -570,18 +572,19 @@ test('design_ideas: gated to design Round 1 only, optional/non-blocking, passed 
       '把三张分散配置收成一张场景表，增删剧情更顺手',
       '互动彩蛋：在酒馆加一句随好感度变化的动态问候，体验更有活人感',
       '复用已有计时器状态，省掉新字段',
+      '把重复确认合并成一次轻预览，交互更顺手',
     ]);
 
     // Participant card conclusion stays green with 0 issues/blocking AND carries designIdeas for main-screen popover!
     const cardConc = getParticipantLatestConclusion(
-      { history: [{ kind: 'parallel_review', stepName: '设计双审', iteration: 1, reviewers: [withIdeas] }] },
+      { history: [{ kind: 'parallel_review', focus: 'design', stepName: '设计双审', iteration: 1, reviewers: [withIdeas] }] },
       'r1',
     );
     assert.equal(cardConc.tagLabel, '✅ 已通过');
     assert.equal(cardConc.tagCls, 'healthy');
     assert.equal(cardConc.issueCount, 0);
     assert.equal(cardConc.blockingCount, 0);
-    assert.equal(cardConc.designIdeas.length, 3);
+    assert.equal(cardConc.designIdeas.length, 4);
     assert.match(cardConc.designIdeas[0], /把三张分散配置收成一张场景表/);
 
     // Human gate preview surfaces non-empty designIdeas without affecting anything else
@@ -589,12 +592,12 @@ test('design_ideas: gated to design Round 1 only, optional/non-blocking, passed 
       currentStepIndex: 1,
       participants: { designer: { id: 'designer', label: '设计 D' } },
       steps: [
-        { id: 'step_design_review', name: '设计双审', kind: 'parallel_review', participants: ['r1'] },
+        { id: 'step_design_review', name: '设计双审', kind: 'parallel_review', focus: 'design', participants: ['r1'] },
         { id: 'step_gate', name: '人工闸门', kind: 'gate', participants: [] },
       ],
-      history: [{ kind: 'parallel_review', stepName: '设计双审', iteration: 1, reviewers: [withIdeas] }],
+      history: [{ kind: 'parallel_review', focus: 'design', stepName: '设计双审', iteration: 1, reviewers: [withIdeas] }],
     });
-    assert.equal(gatePreview.designIdeas.length, 3);
+    assert.equal(gatePreview.designIdeas.length, 4);
     assert.equal(gatePreview.designIdeas[0].label, '评审 1');
 
     // Execute finalize prompt includes ideas block with anti-re-review & anti-silent-direction-change rule,
@@ -795,15 +798,15 @@ test('design_ideas: gated to design Round 1 only, optional/non-blocking, passed 
                 issues: [
                   {
                     id: 'R2-1',
-                    severity: 'P1',
-                    title: '缺少存档回滚边界',
+                    severity: 'P0',
+                    title: '缺少存档回滚边界导致旧数据损坏',
                     trigger_scenario: '中途取消保存时旧数据丢失',
                     file_refs: ['design.md:10'],
                     evidence: '未定义事务边界',
                   },
                 ],
                 design_ideas: ['首轮 R2 灵感：把两个相似面板合并成折叠区'],
-                summary: 'R2 发现 1 项 P1',
+                summary: 'R2 发现 1 项 P0 致命伤',
               }),
             };
           }
@@ -1076,6 +1079,198 @@ test('breakpoint audit fixes: isolated createRuntimePaths guard, pre-check zero-
     ]);
     assert.equal(dualCustom.steps[0].maxLoops, 5);
     assert.equal(dualCustom.upgraded.length, 1);
+
+    // 7. Route B (`focus === 'design'`): P0-only blocking (maxLoops=2, max 1 re-check), P1/P2/needs_user_decision
+    //    & richer 0~4 design_ideas pass straight to step_design_finalize without blocking or prompt contradiction!
+    const designFull = buildPresetWorkflow('design_led_full', { currentAgyId: 'self-agy-df' });
+    assert.equal(designFull.steps.find((s) => s.id === 'step_design_review').maxLoops, 2);
+    assert.equal(designFull.steps.find((s) => s.id === 'step_design_triage').maxLoops, 2);
+    assert.equal(designFull.steps.find((s) => s.id === 'step_code_review').maxLoops, 5);
+
+    const designCustomLoops = enforceMinReviewMaxLoops([
+      { id: 'dr', name: '设计双审', kind: 'parallel_review', focus: 'design', participants: ['r1', 'r2'], maxLoops: 2 },
+      { id: 'dt', name: '设计修订', kind: 'triage', focus: 'design', participants: ['designer'], loopTargetStepId: 'dr', maxLoops: 2 },
+      { id: 'cr', name: '代码双审', kind: 'parallel_review', focus: 'code', participants: ['r1', 'r2'], maxLoops: 2 },
+    ]);
+    assert.equal(designCustomLoops.steps[0].maxLoops, 2);
+    assert.equal(designCustomLoops.steps[1].maxLoops, 2);
+    assert.equal(designCustomLoops.steps[2].maxLoops, 5);
+    assert.equal(normalizeStep({ id: 'dr2', name: '设计审', kind: 'parallel_review', focus: 'design', participants: ['r1', 'r2'] }).maxLoops, 2);
+
+    // Design prompt has ZERO P0/P1-blocking contradiction and includes the 3 concrete brainstorming angles + 0~4 cap
+    const designStepNorm = normalizeStep({ id: 'step_design_review', name: '设计双审', kind: 'parallel_review', focus: 'design', participants: ['r1', 'r2'] }, 0);
+    const designReviewPromptR1 = buildParallelReviewPrompt({
+      run: { id: 'rh-rb', title: '路线 B 提示词核对', invariants: [] },
+      step: designStepNorm,
+      iteration: 1,
+    });
+    assert.doesNotMatch(designReviewPromptR1, /P0\/P1 阻塞/);
+    assert.match(designReviewPromptR1, /排 P0 大雷 \+ 当合伙人献策/);
+    assert.match(designReviewPromptR1, /0～4 条/);
+    assert.match(designReviewPromptR1, /做减法/);
+    assert.match(designReviewPromptR1, /体验 \/ 玩法升维/);
+    assert.match(designReviewPromptR1, /更巧的架构替代/);
+
+    // Design triage prompt stays design-only (never tells D to edit business code or run pytest!)
+    const designTriagePrompt = buildTriageStepPrompt({
+      run: { id: 'rh-rb', title: '路线 B 设计修订', invariants: [] },
+      step: normalizeStep({ id: 'step_design_triage', name: 'D 修订设计', kind: 'triage', focus: 'design', participants: ['designer'] }, 1),
+      reviewOutcomes: [
+        {
+          label: 'R2',
+          provider: 'codex',
+          modelDisplay: 'gpt',
+          verdict: 'issues_found',
+          patchRisk: 'none',
+          issues: [{ id: 'R2-1', severity: 'P0', title: '共享状态冲突', evidence: 'ev', suggestion: 'sug' }],
+        },
+      ],
+    });
+    assert.match(designTriagePrompt, /设计 P0 硬伤核实与修订模式/);
+    assert.doesNotMatch(designTriagePrompt, /若改了代码须写明验证结果/);
+
+    // Receipt validation: design accepts `verdict: "pass"` with P1 reminder, rejects `verdict: "pass"` with P0;
+    // code STILL rejects `verdict: "pass"` with P1!
+    const epRev = normalizeParticipant('r1', { label: '评审 1', provider: 'agy', defaultWritePolicy: 'read-only' });
+    const designPassWithP1 = normalizeReviewerOutcome(
+      '评审 1',
+      epRev,
+      fenceJson({
+        verdict: 'pass',
+        patch_risk: 'none',
+        issues: [{ id: 'R1-1', severity: 'P1', title: '建议补写异常提示文案', trigger_scenario: '导入空文件时', evidence: '设计稿未写空状态', suggestion: '补一句空状态提示' }],
+        summary: '架构稳固无 P0，附 1 条 P1 提醒',
+      }),
+      { tagPrefix: 'R1', focus: 'design' },
+    );
+    assert.equal(designPassWithP1.parseOk, true);
+    assert.equal(designPassWithP1.blockingCount, 0);
+
+    const codePassWithP1 = normalizeReviewerOutcome(
+      '评审 1',
+      epRev,
+      fenceJson({
+        verdict: 'pass',
+        patch_risk: 'none',
+        issues: [{ id: 'R1-1', severity: 'P1', title: '漏判空指针' }],
+        summary: '误把 P1 判成 pass',
+      }),
+      { tagPrefix: 'R1', focus: 'code' },
+    );
+    assert.equal(codePassWithP1.parseOk, false);
+
+    const designPassWithP0 = normalizeReviewerOutcome(
+      '评审 1',
+      epRev,
+      fenceJson({
+        verdict: 'pass',
+        patch_risk: 'none',
+        issues: [{ id: 'R1-1', severity: 'P0', title: '破坏旧存档结构' }],
+        summary: '误把 P0 判成 pass',
+      }),
+      { tagPrefix: 'R1', focus: 'design' },
+    );
+    assert.equal(designPassWithP0.parseOk, false);
+
+    // UI participant card projects design P1-only round as healthy non-blocking reminder (NEVER scary "阻塞")!
+    const designCardConc = getParticipantLatestConclusion(
+      { history: [{ kind: 'parallel_review', focus: 'design', stepName: '设计双审', iteration: 1, reviewers: [designPassWithP1] }] },
+      'r1',
+    );
+    assert.equal(designCardConc.tagCls, 'healthy');
+    assert.equal(designCardConc.tagLabel, '✅ 通过 · 1 项提醒');
+    assert.equal(designCardConc.blockingCount, 0);
+    assert.equal(designCardConc.advisoryP1Count, 1);
+
+    // E2E Route B: design review with P1 (even `verdict: 'issues_found'`) + `needs_user_decision` + `design_ideas`
+    // skips `step_design_triage`, NEVER re-reviews, and hands full P1 + decision questions + ideas straight to `step_design_finalize`!
+    let routeBFinalizePrompt = '';
+    let routeBTriageCalled = false;
+    let routeBReviewCalls = 0;
+    const runRouteB = await store.createRun({
+      title: '路线 B 设计 P1 不阻塞直通定稿测试',
+      workspacePath: ws,
+      autoFlow: true,
+      participants: {
+        designer: { id: 'designer', label: '设计 D', provider: 'agy', defaultWritePolicy: 'workspace-write' },
+        r1: { id: 'r1', label: '评审 1', provider: 'agy', defaultWritePolicy: 'read-only' },
+        r2: { id: 'r2', label: '评审 2', provider: 'codex', defaultWritePolicy: 'read-only' },
+      },
+      steps: [
+        { id: 'step_design_review', name: '设计双审', kind: 'parallel_review', focus: 'design', participants: ['r1', 'r2'], onPass: 'goto:step_design_finalize', maxLoops: 2 },
+        { id: 'step_design_triage', name: 'D 修订', kind: 'triage', focus: 'design', participants: ['designer'], loopTargetStepId: 'step_design_review', maxLoops: 2 },
+        { id: 'step_design_finalize', name: 'D 定稿', kind: 'execute', focus: 'design', participants: ['designer'] },
+      ],
+    });
+    const runnerRouteB = new ReviewHubRunner({
+      store,
+      runTurn: async ({ role, promptText, resultFilePath }) => {
+        if (role === 'r1') {
+          routeBReviewCalls += 1;
+          return {
+            sessionId: 's-rb-r1',
+            replyText: fenceJson({
+              verdict: 'issues_found', // Even legacy habit `issues_found` with only P1 MUST NOT block design!
+              patch_risk: 'none',
+              issues: [
+                {
+                  id: 'R1-1',
+                  severity: 'P1',
+                  title: '空列表提示边界待补充',
+                  trigger_scenario: '新用户首次打开列表为空时',
+                  file_refs: ['design.md:22'],
+                  evidence: '未说明空状态文案',
+                  suggestion: '增加一行友好引导提示',
+                },
+              ],
+              design_ideas: ['做减法：复用现有卡片组件省掉新页面'],
+              summary: '无 P0 致命伤，附 1 条 P1 提醒和 1 条减法思路',
+            }),
+          };
+        }
+        if (role === 'r2') {
+          routeBReviewCalls += 1;
+          return {
+            sessionId: 's-rb-r2',
+            channel: 'exec',
+            replyText: fenceJson({
+              verdict: 'needs_user_decision',
+              patch_risk: 'none',
+              needs_user_decision: true,
+              decision_questions: ['详情页偏好抽屉滑出还是独立弹窗？'],
+              issues: [],
+              summary: '架构无 P0 阻塞，有 1 项交互偏好需请用户拍板',
+            }),
+          };
+        }
+        if (promptText.includes('独立核实与裁决')) {
+          routeBTriageCalled = true;
+          throw new Error('step_design_triage must be skipped when design has zero P0/confirmed_patch');
+        }
+        routeBFinalizePrompt = promptText;
+        const receipt = {
+          anti_patch_self_check: { single_entry_preserved: true, duplicate_branches_cleaned: true, notes: '已吸收 P1 并整理用户拍板选项' },
+          needs_user_decision: true,
+          decision_questions: ['详情页偏好抽屉滑出还是独立弹窗？'],
+          summary: '已吸收空状态提醒，请确认详情页交互形态后再派发实施',
+        };
+        if (resultFilePath) await fs.writeFile(resultFilePath, JSON.stringify(receipt), 'utf8');
+        return { sessionId: 's-rb-d', replyText: '我吸收了空状态提醒，先请您拍板详情页形态。' };
+      },
+    });
+    const pausedRouteB = await runnerRouteB.executeWorkflow(runRouteB.id, { forceSkipContextCheck: true });
+    assert.equal(routeBTriageCalled, false);
+    assert.equal(routeBReviewCalls, 2, 'Design review must run ONLY 1 round (2 reviewers, 0 re-review)');
+    assert.equal(pausedRouteB.status, 'paused_for_user');
+    assert.equal(pausedRouteB.steps.find((s) => s.id === 'step_design_triage').status, 'skipped');
+    assert.equal(pausedRouteB.steps[pausedRouteB.currentStepIndex].id, 'step_design_finalize');
+    assert.match(routeBFinalizePrompt, /P1 非阻塞提醒/);
+    assert.match(routeBFinalizePrompt, /空列表提示边界待补充/);
+    assert.match(routeBFinalizePrompt, /新用户首次打开列表为空时/);
+    assert.match(routeBFinalizePrompt, /未说明空状态文案/);
+    assert.match(routeBFinalizePrompt, /评委提请用户拍板的业务 \/ 产品分歧/);
+    assert.match(routeBFinalizePrompt, /详情页偏好抽屉滑出还是独立弹窗/);
+    assert.match(routeBFinalizePrompt, /做减法：复用现有卡片组件省掉新页面/);
   } finally {
     await fs.rm(base, { recursive: true, force: true });
   }

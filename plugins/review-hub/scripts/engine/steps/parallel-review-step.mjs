@@ -4,6 +4,7 @@ import { canReexecuteAttempt } from '../../providers.mjs';
 import { sha256Hex } from '../locks.mjs';
 import {
   deduplicateRoundIssueIds,
+  classifyReviewIssuesForFocus,
   evaluateParallelReviewStep,
   findActiveUnsettledReviewManifestBatch,
   resolveParallelReviewSkipPlan,
@@ -460,6 +461,7 @@ class ParallelReviewStepMixin {
         );
         const committedAtIso = existingHist?.completedAt || nowIso;
         if (!existingHist) {
+          const revFocus = step.focus || 'code';
           cur.history = [
             ...(cur.history || []),
             {
@@ -467,16 +469,19 @@ class ParallelReviewStepMixin {
               stepId: step.id,
               stepName: step.name,
               kind: 'parallel_review',
+              focus: revFocus,
               iteration: step.runCount,
               completedAt: committedAtIso,
               reviewInputManifestId: frozen.manifest.manifestId,
               reviewers: dedupedOutcomes,
               summary: dedupedOutcomes
-                .map((r) =>
-                  r.carriedPass
-                    ? `${r.label}=pass(沿用第${r.carriedFromIteration || 1}轮)`
-                    : `${r.label}=${r.verdict}(阻塞${r.blockingCount},补丁:${r.patchRisk})`,
-                )
+                .map((r) => {
+                  if (r.carriedPass) return `${r.label}=pass(沿用第${r.carriedFromIteration || 1}轮)`;
+                  const cls = classifyReviewIssuesForFocus(r.issues || [], revFocus);
+                  const blk = Array.isArray(r.issues) && r.issues.length > 0 ? cls.blockingCount : r.blockingCount || 0;
+                  const advTag = cls.advisoryP1Count > 0 ? `,提醒${cls.advisoryP1Count}` : '';
+                  return `${r.label}=${r.verdict}(${revFocus === 'design' ? 'P0阻塞' : '阻塞'}${blk}${advTag},补丁:${r.patchRisk})`;
+                })
                 .join(' | '),
             },
           ];

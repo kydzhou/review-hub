@@ -22,10 +22,11 @@ export function parseReviewHubJson(rawText) {
   return { parsed: null, parseOk: false };
 }
 
-export function buildInvariantsAnchor(run, { compact = false } = {}) {
+export function buildInvariantsAnchor(run, { compact = false, focus = 'code' } = {}) {
   const invs = Array.isArray(run.invariants)
     ? run.invariants.filter((s) => String(s || '').trim())
     : [];
+  const isDesign = String(focus || '').trim().toLowerCase() === 'design';
   const lines = [];
   lines.push('---');
   lines.push(
@@ -54,7 +55,11 @@ export function buildInvariantsAnchor(run, { compact = false } = {}) {
     '- **控制单文件体量与模块内聚**：新增独立能力、子流程或专题测试不得往已超千行的旧文件继续硬塞，应按职责单建约 300–800 行模块并由原入口统一衔接（不拆零碎小文件、不拆裂单一规则入口）；修小缺陷就地精准修改，不借机大拆老文件，超大文件瘦身单立「纯结构拆分、不改行为」任务。',
   );
   lines.push(
-    '- **务实风险标尺与范围克制**：按当前项目文档与第 1 条架构不变量声明的真实运行环境定级（未声明为高并发、多租户或对抗安全场景时，默认按常规真实使用场景评定）；P0/P1 阻塞仅限本批范围或本次直接改动引发、且正常使用真实可感的丢数据、功能失效或核心逻辑错误；需极端冷门条件叠加、毫秒并发/多重崩溃碰撞、手工篡改底层状态或假想恶意对抗才能触发的理论假设，以及非本批引入的历史旁支瑕疵，严禁标 P0/P1 阻塞，也不得要求为此跨模块扩修、堆叠复杂状态机或重型锁。',
+    `- **务实风险标尺与范围克制**：按当前项目文档与第 1 条架构不变量声明的真实运行环境定级（未声明为高并发、多租户或对抗安全场景时，默认按常规真实使用场景评定）；${
+      isDesign ? 'P0 阻塞（及 P1 重点提醒）' : 'P0/P1 阻塞'
+    }仅限本批范围或本次直接改动引发、且正常使用真实可感的丢数据、功能失效或核心逻辑错误；需极端冷门条件叠加、毫秒并发/多重崩溃碰撞、手工篡改底层状态或假想恶意对抗才能触发的理论假设，以及非本批引入的历史旁支瑕疵，严禁标 ${
+      isDesign ? 'P0/P1' : 'P0/P1 阻塞'
+    }，也不得要求为此跨模块扩修、堆叠复杂状态机或重型锁。`,
   );
   return lines.join('\n');
 }
@@ -176,13 +181,13 @@ export function buildAgyAutoRetryPrompt(
 }
 
 /**
- * Single-entry normalizer for optional non-blocking `design_ideas` (0~3 concise plain-text ideas).
+ * Single-entry normalizer for optional non-blocking `design_ideas` (0~4 concise plain-text ideas).
  * Accepts plain strings or lightweight `{ title, idea/suggestion/detail/description/rationale }` objects
  * so minor model formatting variations never break receipt parsing, while staying completely separate from `issues`.
  */
-export function normalizeDesignIdeasList(raw, { maxItems = 3 } = {}) {
+export function normalizeDesignIdeasList(raw, { maxItems = 4 } = {}) {
   if (!Array.isArray(raw)) return [];
-  const cap = Math.max(1, Number(maxItems) || 3);
+  const cap = Math.max(1, Number(maxItems) || 4);
   const out = [];
   const seen = new Set();
   for (const item of raw) {
@@ -213,7 +218,7 @@ export function appendReviewerDesignIdeasBlock(lines, reviewOutcomes = [], { mod
   if (!Array.isArray(reviewOutcomes) || reviewOutcomes.length === 0) return false;
   const collected = [];
   for (const rev of reviewOutcomes) {
-    const ideas = normalizeDesignIdeasList(rev?.designIdeas ?? rev?.design_ideas, { maxItems: 3 });
+    const ideas = normalizeDesignIdeasList(rev?.designIdeas ?? rev?.design_ideas, { maxItems: 4 });
     if (ideas.length === 0) continue;
     const label = rev?.label || rev?.participantId || '评审';
     for (const idea of ideas) {
@@ -227,23 +232,18 @@ export function appendReviewerDesignIdeasBlock(lines, reviewOutcomes = [], { mod
   for (const item of collected) {
     lines.push(`- **【${item.label}】** ${item.idea}`);
   }
-  if (mode === 'finalize') {
-    lines.push(
-      '- **处理原则**：以上思路仅供定稿参考，**不计入阻塞问题，无需写 `REJECT` 辩论，也不会拉出新一轮复审**；如果觉得确实明显更好、属于更轻量的技术结构或可复用优化且不改变原定产品方向，可以直接吸收进定稿；如果看中了涉及**产品体验、玩法或范围取舍**的好点子，请设 `needs_user_decision: true` 用大白话提出来请用户拍板（不要背着用户悄悄换方向直接交给实施方）；觉得没必要直接略过即可。',
-    );
-    lines.push(
-      '- **给用户的顺手交代**：在给用户的聊天框大白话回复末尾，顺手单独用 1～2 句话交代上面这几条评审设计思路**各自有没有采纳、为什么**（略过的也一句话带过即可，不需要写长篇辩论），让用户一眼知道你的取舍。',
-    );
-  } else if (mode === 'handoff') {
+  if (mode === 'handoff') {
     lines.push(
       '- **汇报提示**：以上为评委首轮补充的非阻塞设计思路；若其中有值得用户留意的好点子，可在大白话结案汇报末尾顺带提一句供后续参考。',
     );
   } else {
     lines.push(
-      '- **处理原则**：以上思路仅供启发参考，**不进入必填 `dispositions`，无需写 `REJECT` 辩论，也不会拉出新一轮复审**；觉得确实好且不改变原定产品方向可直接吸收进修订稿，涉及产品方向/体验/范围取舍的亮点可在回执里标 `needs_user_decision: true` 提出来请用户拍板，觉得没必要直接略过即可。',
+      mode === 'finalize'
+        ? '- **处理原则**：以上思路仅供定稿参考，**不计入阻塞问题，无需写 `REJECT` 辩论，也不会拉出新一轮复审**；属于更轻技术结构或可复用优化且不改变产品方向的可直接吸收进定稿；涉及**产品体验、玩法或范围取舍**的好点子请设 `needs_user_decision: true` 用大白话请用户拍板（勿背着用户悄悄换方向）；觉得没必要直接略过即可。'
+        : '- **处理原则**：以上思路仅供启发参考，**不进入必填 `dispositions`，无需写 `REJECT` 辩论，也不会拉出新一轮复审**；不改变原定产品方向的可直接吸收进修订稿，涉及产品方向/体验/范围取舍的亮点可标 `needs_user_decision: true` 请用户拍板，觉得没必要直接略过即可。',
     );
     lines.push(
-      '- **给用户的顺手交代**：在给用户的聊天框大白话回复末尾，顺手单独用 1～2 句话交代上面这几条评审设计思路**各自有没有采纳、为什么**（略过的也一句话带过即可，不进 JSON `dispositions` 也不写长篇辩论），让用户一眼知道你的取舍。',
+      '- **给用户的顺手交代**：在给用户的聊天框大白话回复末尾，顺手用 1～2 句话交代上面这几条评审设计思路**各自有没有采纳、为什么**（略过的也一句话带过即可，不写长篇辩论），让用户一眼知道你的取舍。',
     );
   }
   return true;

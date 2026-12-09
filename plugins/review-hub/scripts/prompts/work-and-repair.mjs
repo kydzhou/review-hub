@@ -32,7 +32,7 @@ export function buildExecuteStepPrompt({
     lines.push(`# 设计定稿与交接任务 · ${step.name}`);
     lines.push('');
     lines.push(
-      '> **本回合目标（设计定稿与交接，非编码实施）**：① 核对上游设计评审结果、关联设计文档与架构不变量；② 仅按需微调设计文档并整理给实施方的精简交接清单（无需改动业务源码或跑代码测试）；③ 核对完成后写入结果 JSON 文件。',
+      '> **本回合目标（设计定稿与交接，非编码实施）**：① 核对上游设计评审结果（含非阻塞 P1/P2 提醒、用户拍板分歧与设计思路）及关联设计文档；② 吸收合理意见微调定稿、锁定架构不变量并整理给实施方的精简交接清单（无需改业务源码或跑代码测试）；③ 完成后写入结果 JSON 文件。',
     );
   } else {
     lines.push(`# 编码实施与验证任务 · ${step.name}`);
@@ -51,9 +51,7 @@ export function buildExecuteStepPrompt({
   }
   if (isReadOnly) {
     lines.push('- **权限声明**：本阶段为只读执行模式，请勿改写工作区文件。');
-  } else if (isDesignFinalize) {
-    lines.push('- **权限声明**：你具备文档读写权限，按需微调设计文档并整理给实施方的精简交接清单即可。');
-  } else {
+  } else if (!isDesignFinalize) {
     lines.push(
       '- **权限声明**：你已具备完整的工作区文件读写与本地命令执行权限，请直接开始读取文档、编辑代码并运行验证命令。',
     );
@@ -125,25 +123,66 @@ export function buildExecuteStepPrompt({
       }
     }
   } else if (Array.isArray(upstreamReviewOutcomes) && upstreamReviewOutcomes.length > 0) {
+    const reviewerQuestions = [];
+    let designAdvisoryP1Count = 0;
+    for (const rev of upstreamReviewOutcomes) {
+      if (rev.needsUserDecision || (Array.isArray(rev.decisionQuestions) && rev.decisionQuestions.length > 0)) {
+        const qs = Array.isArray(rev.decisionQuestions) ? rev.decisionQuestions.filter(Boolean) : [];
+        if (qs.length > 0) {
+          for (const q of qs) reviewerQuestions.push({ label: rev.label, text: q });
+        } else {
+          reviewerQuestions.push({ label: rev.label, text: rev.summary || '评委标记了待用户确认的业务/产品分歧' });
+        }
+      }
+      if (isDesignFinalize && Array.isArray(rev.issues)) {
+        designAdvisoryP1Count += rev.issues.filter((i) => String(i?.severity || '').toUpperCase() === 'P1').length;
+      }
+    }
+
     lines.push('');
-    lines.push('## ✅ 上游评审已通过（附评审总结与可选建议）');
+    lines.push(
+      isDesignFinalize && (designAdvisoryP1Count > 0 || reviewerQuestions.length > 0)
+        ? '## ✅ 上游设计评审结论（无 P0 阻塞 · 附非阻塞风险提醒与新思路）'
+        : '## ✅ 上游评审已通过（附评审总结与可选建议）',
+    );
     for (const rev of upstreamReviewOutcomes) {
       lines.push(`- **${rev.label}**：\`${rev.verdict}\` — ${rev.summary || '通过'}`);
+      if (rev.patchNotes) {
+        lines.push(`  - 架构/补丁备忘：${rev.patchNotes}`);
+      }
       if (rev.issues?.length > 0) {
-        for (const iss of rev.issues.slice(0, 6)) {
-          lines.push(`  - [${iss.id} ${iss.severity}] ${iss.title}${iss.suggestion ? `（建议：${iss.suggestion}）` : ''}`);
+        const displayIssues = isDesignFinalize ? rev.issues : rev.issues.slice(0, 6);
+        for (const iss of displayIssues) {
+          const sev = String(iss.severity || '').toUpperCase();
+          const refs = Array.isArray(iss.file_refs) && iss.file_refs.length ? ` — ${iss.file_refs.map((r) => `\`${r}\``).join(', ')}` : '';
+          const sevTag = isDesignFinalize && sev === 'P1' ? 'P1 非阻塞提醒' : iss.severity;
+          lines.push(`  - [${iss.id} ${sevTag}] ${iss.title}${refs}`);
+          if (isDesignFinalize && sev === 'P1') {
+            if (iss.trigger_scenario) lines.push(`    - 正常触发场景：${iss.trigger_scenario}`);
+            if (iss.evidence) lines.push(`    - 依据：${iss.evidence}`);
+            if (iss.suggestion) lines.push(`    - 建议：${iss.suggestion}`);
+          } else if (iss.suggestion) {
+            lines.push(`    - 建议：${iss.suggestion}`);
+          }
         }
       }
     }
-    appendReviewerDesignIdeasBlock(lines, upstreamReviewOutcomes, { mode: 'finalize' });
-    if (step.focus === 'design') {
-      lines.push('');
+    if (isDesignFinalize && designAdvisoryP1Count > 0) {
       lines.push(
-        hadPriorDesignRevision
-          ? '- **变更确认提示**：本单在设计评审期间**经历过修订**。若相比用户原定需求发生了实质设计或体验变更，请务必在 JSON 中设 `needs_user_decision: true` 并用大白话写明改了什么、为什么改，暂停待用户确认后再发给实施对话；若未改变既定体验口径，设 `needs_user_decision: false` 自动交接即可。'
-          : '- **变更确认提示**：本单设计评审**首轮即直接通过**。如无实质设计变更，请整理精简交接清单并设 `needs_user_decision: false`，总控台将自动派发给下游实施对话开写代码。',
+        '- **非阻塞 P1 提醒处理原则**：以上 P1 提醒未阻塞评审、也不会拉出新一轮复审。请独立判断：成立的直接吸收修订进设计定稿，不认同的直接略过（无需写 `REJECT` 辩论回执），并在给用户的聊天框大白话回复里顺手交代各条提醒的采纳与否及原因。',
       );
     }
+    if (isDesignFinalize && reviewerQuestions.length > 0) {
+      lines.push('');
+      lines.push('## 🤔 评委提请用户拍板的业务 / 产品分歧（严禁悄悄替用户做主）');
+      for (const q of reviewerQuestions) {
+        lines.push(`- **【${q.label}】** ${q.text}`);
+      }
+      lines.push(
+        '- **处理要求**：若上述分歧尚未被上方「用户已确认裁决」明确覆盖，请结合上下文整理成不含代码的大白话选项，**务必在回执中设 `needs_user_decision: true` 并填写 `decision_questions` 暂停请用户拍板**，不要擅自替用户选定口径直接派发实施方。',
+      );
+    }
+    appendReviewerDesignIdeasBlock(lines, upstreamReviewOutcomes, { mode: 'finalize' });
   } else if (upstreamSummary) {
     lines.push('');
     lines.push('## 上游阶段交接摘要');
@@ -154,10 +193,12 @@ export function buildExecuteStepPrompt({
   lines.push('## 执行要求');
   if (isDesignFinalize) {
     lines.push(
-      '1. 遵循 `AGENTS.md` 与下方架构不变量，确认最终设计定稿、锁定不变量及给实施方的精简交接清单（在 `anti_patch_self_check.notes` 写清关键落点与验收要点，无需在此步改业务源码）。',
+      '1. 遵循 `AGENTS.md` 与下方架构不变量，吸收上方合理的设计提醒与思路完成最终设计定稿、锁定不变量，并整理给实施方的精简交接清单。',
     );
     lines.push(
-      '2. 若评审过程中发生了实质设计/体验/范围变更，请在 JSON 标 `needs_user_decision: true` 并用大白话列清变更与选项请用户确认；无实质变更则设 `false` 自动交接。',
+      hadPriorDesignRevision
+        ? '2. **变更与拍板确认**：本单在设计评审期间**经历过修订**。若相比用户原定需求发生了实质设计/体验/范围变更，或上方仍有未解决的评委业务拍板分歧，请在 JSON 设 `needs_user_decision: true` 并用大白话列清变更与选项暂停请用户确认；若未改变既定体验口径，设 `needs_user_decision: false` 自动派发实施对话。'
+        : '2. **变更与拍板确认**：本单设计评审**首轮即直接通过**（未触发 P0 复审）。若吸收上方提醒/思路后发生了实质设计/体验变更，或上方存在待用户拍板的业务分歧，请在 JSON 设 `needs_user_decision: true` 并用大白话列清选项暂停请用户确认；否则设 `needs_user_decision: false`，总控台将自动派发实施对话开写代码。',
     );
   } else {
     lines.push(
@@ -174,7 +215,7 @@ export function buildExecuteStepPrompt({
   );
 
   lines.push('');
-  lines.push(buildInvariantsAnchor(run));
+  lines.push(buildInvariantsAnchor(run, { focus: step?.focus || 'code' }));
 
   lines.push('');
   const useFileReceipt = Boolean(canWriteResultFile && resultFilePath);

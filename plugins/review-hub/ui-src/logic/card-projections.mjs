@@ -1,5 +1,11 @@
 import { getLivePhaseMeta, fmtDurationSec } from './display-meta-and-phases.mjs';
-import { resolvePrimaryOwnerParticipantId } from '../../scripts/engine/routing/roles-and-sidebar.mjs';
+import {
+  resolvePrimaryOwnerParticipantId,
+  classifyReviewIssuesForFocus,
+  resolveHistoryReviewFocus,
+} from '../../scripts/engine/routing/roles-and-sidebar.mjs';
+
+export { classifyReviewIssuesForFocus, resolveHistoryReviewFocus };
 
 // Pure participant card projections, gate preview extractor, and live activity view models.
 // Zero DOM dependencies so Node tests can verify every invariant directly.
@@ -43,9 +49,13 @@ export function getParticipantLatestConclusion(run, pid) {
     if (h.kind === 'parallel_review' && Array.isArray(h.reviewers)) {
       const mine = h.reviewers.find((r) => r?.participantId === pid);
       if (!mine) continue;
+      const revFocus = resolveHistoryReviewFocus(run, h);
+      const isDesignRev = revFocus === 'design';
       const issues = Array.isArray(mine.issues) ? mine.issues : [];
-      const blocking = issues.filter((x) => ['P0', 'P1'].includes(String(x?.severity || '').toUpperCase())).length;
-      const p2Count = Math.max(0, issues.length - blocking);
+      const cls = classifyReviewIssuesForFocus(issues, revFocus);
+      const blocking = cls.blockingCount;
+      const advisoryP1 = cls.advisoryP1Count;
+      const p2Count = cls.p2Count;
       let tagLabel = mine.carriedPass ? '✅ 沿用通过' : '✅ 已通过';
       let tagCls = 'healthy';
       if (!mine.parseOk) {
@@ -59,8 +69,14 @@ export function getParticipantLatestConclusion(run, pid) {
         const askCount = blocking > 0 ? blocking : issues.length;
         tagLabel = askCount > 0 ? `🤔 需你拍板 · ${askCount} 项` : '🤔 需你拍板';
         tagCls = 'critical';
-      } else if (mine.verdict === 'issues_found' || blocking > 0) {
-        tagLabel = blocking > 0 ? `⚠️ ${blocking} 项阻塞` : '⚠️ 发现需修问题';
+      } else if (blocking > 0) {
+        tagLabel = isDesignRev ? `⚠️ ${blocking} 项 P0 阻塞` : `⚠️ ${blocking} 项阻塞`;
+        tagCls = 'warning';
+      } else if (isDesignRev && advisoryP1 > 0) {
+        tagLabel = `✅ 通过 · ${advisoryP1} 项提醒`;
+        tagCls = 'healthy';
+      } else if (mine.verdict === 'issues_found') {
+        tagLabel = '⚠️ 发现需修问题';
         tagCls = 'warning';
       }
       const designIdeas = Array.isArray(mine.designIdeas)
@@ -72,9 +88,14 @@ export function getParticipantLatestConclusion(run, pid) {
         tagCls,
         roundTitle: `${h.stepName || '并行评审'} · 第 ${h.iteration || 1} 轮`,
         at: h.completedAt || h.at || '',
-        summary: mine.summary || (mine.verdict === 'pass' ? '本轮审查未发现阻塞问题。' : '本轮检出待处理项，点击右侧「更多」可看完整明细。'),
+        summary:
+          mine.summary ||
+          (mine.verdict === 'pass' || (isDesignRev && blocking === 0 && !mine.needsUserDecision)
+            ? '本轮审查未发现阻塞问题。'
+            : '本轮检出待处理项，点击右侧「更多」可看完整明细。'),
         issueCount: issues.length,
         blockingCount: blocking,
+        advisoryP1Count: advisoryP1,
         p2Count,
         designIdeas,
       };
