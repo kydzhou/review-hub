@@ -254,21 +254,48 @@ function collectLoopTargetStepIds(rawSteps = []) {
 }
 
 /**
- * Single authoritative floor for AI-proposed review & loop-target `maxLoops`
+ * Single authoritative floor for AI-proposed dual/multi-reviewer & loop-target `maxLoops`
  * (`review_hub_propose_workflow` / `review_hub_update_workflow`, unless `allowLowerReviewMaxLoops === true`):
- * Prevents AI conversations from casually shrinking review ceilings to 2 or 3 before dual reviews converge;
- * manual UI edits remain free to choose any value in 1..10.
+ * Keeps dual-blind reviews at >=5 loops so they don't prematurely pause before converging, while
+ * cleanly allowing explicit single-reviewer lightweight steps (`participants.length === 1`, e.g.
+ * `quick_single_review` / `impl_quick_review` / custom 1-reviewer flows) to stay at `maxLoops: 2`.
  */
 export function enforceMinReviewMaxLoops(steps = [], { minLoops = DEFAULT_REVIEW_MAX_LOOPS } = {}) {
   if (!Array.isArray(steps) || steps.length === 0) {
     return { steps, upgraded: [] };
   }
   const floor = Math.max(1, Math.min(10, Number(minLoops) || DEFAULT_REVIEW_MAX_LOOPS));
+  const cleanStepId = (rawS, idx) =>
+    String(rawS?.id || `step_${idx + 1}`)
+      .trim()
+      .replace(/[^a-zA-Z0-9_-]/g, '_');
+
+  const singleReviewerStepIds = new Set();
+  steps.forEach((rawS, idx) => {
+    if (
+      rawS?.kind === 'parallel_review' &&
+      Array.isArray(rawS.participants) &&
+      rawS.participants.map((p) => String(p || '').trim()).filter(Boolean).length === 1
+    ) {
+      singleReviewerStepIds.add(cleanStepId(rawS, idx));
+    }
+  });
+
   const loopTargetIds = collectLoopTargetStepIds(steps);
   const upgraded = [];
   const out = steps.map((rawS, idx) => {
     if (!rawS || typeof rawS !== 'object') return rawS;
-    const cleanId = String(rawS.id || `step_${idx + 1}`).trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+    const cleanId = cleanStepId(rawS, idx);
+    if (singleReviewerStepIds.has(cleanId)) {
+      return rawS;
+    }
+    const rawLoopTarget = rawS.loopTargetStepId ? String(rawS.loopTargetStepId).trim() : '';
+    const isSingleReviewCompanion = Boolean(
+      rawS.kind !== 'parallel_review' && rawLoopTarget && singleReviewerStepIds.has(rawLoopTarget),
+    );
+    if (isSingleReviewCompanion) {
+      return rawS;
+    }
     const isProtectedLoopStep = rawS.kind === 'parallel_review' || loopTargetIds.has(cleanId);
     const rawVal = Number(rawS.maxLoops);
     if (isProtectedLoopStep && Number.isFinite(rawVal) && rawVal > 0 && rawVal < floor) {

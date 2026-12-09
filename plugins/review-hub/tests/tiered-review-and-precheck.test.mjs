@@ -27,6 +27,7 @@ import {
   evaluateTriageStep,
   buildPauseActionSpec,
   shouldPauseOnContextHigh,
+  enforceMinReviewMaxLoops,
   buildClosingAuditSummaryMarkdown,
 } from '../scripts/engine.mjs';
 import {
@@ -569,7 +570,7 @@ test('design_ideas: gated to design Round 1 only, optional/non-blocking, passed 
       '复用已有计时器状态，省掉新字段',
     ]);
 
-    // Participant card conclusion stays green with 0 issues/blocking
+    // Participant card conclusion stays green with 0 issues/blocking AND carries designIdeas for main-screen popover!
     const cardConc = getParticipantLatestConclusion(
       { history: [{ kind: 'parallel_review', stepName: '设计双审', iteration: 1, reviewers: [withIdeas] }] },
       'r1',
@@ -578,6 +579,8 @@ test('design_ideas: gated to design Round 1 only, optional/non-blocking, passed 
     assert.equal(cardConc.tagCls, 'healthy');
     assert.equal(cardConc.issueCount, 0);
     assert.equal(cardConc.blockingCount, 0);
+    assert.equal(cardConc.designIdeas.length, 3);
+    assert.match(cardConc.designIdeas[0], /把三张分散配置收成一张场景表/);
 
     // Human gate preview surfaces non-empty designIdeas without affecting anything else
     const gatePreview = getLatestGatePreview({
@@ -601,6 +604,7 @@ test('design_ideas: gated to design Round 1 only, optional/non-blocking, passed 
     assert.match(finalizePromptDirect, /💡 评审补充的设计思路（非阻塞参考）/);
     assert.match(finalizePromptDirect, /把三张分散配置收成一张场景表/);
     assert.match(finalizePromptDirect, /不会拉出新一轮复审/);
+    assert.match(finalizePromptDirect, /各自有没有采纳/);
 
     const store = new ReviewHubStore(rt);
 
@@ -820,6 +824,7 @@ test('design_ideas: gated to design Round 1 only, optional/non-blocking, passed 
     assert.match(triagePromptCaptured, /首轮 R1 灵感：把奖励预览提前到入口页/);
     assert.match(triagePromptCaptured, /首轮 R2 灵感：把两个相似面板合并成折叠区/);
     assert.match(triagePromptCaptured, /不进入必填 `dispositions`/);
+    assert.match(triagePromptCaptured, /各自有没有采纳/);
     // Round 2 R2 prompt did NOT ask for design_ideas
     assert.doesNotMatch(r2Round2PromptCaptured, /design_ideas/);
     // Round 2 history carried R1 with empty designIdeas (no duplicate!)
@@ -1013,6 +1018,34 @@ test('breakpoint audit fixes: isolated createRuntimePaths guard, pre-check zero-
     });
     const doneHandoff = await runnerHandoff.executeWorkflow(runHandoff.id);
     assert.equal(doneHandoff.status, 'completed');
+
+    // 6. `impl_quick_review` preset (unwritten regular feature -> impl + 1 AgY review, maxLoops: 2)
+    //    AND `enforceMinReviewMaxLoops` exempts explicit 1-reviewer custom flows while keeping 2-reviewer floor at 5!
+    const implQuick = buildPresetWorkflow('impl_quick_review', { currentAgyId: 'self-agy-iq' });
+    assert.equal(implQuick.presetId, 'impl_quick_review');
+    assert.deepEqual(
+      implQuick.steps.map((s) => s.id),
+      ['step_implement', 'step_code_review', 'step_a_triage_fix', 'step_closing_handoff'],
+    );
+    assert.equal(implQuick.steps[1].participants.length, 1);
+    assert.equal(implQuick.steps[1].maxLoops, 2);
+    assert.deepEqual(validateWorkflowRun({ participants: implQuick.participants, steps: implQuick.steps }), []);
+
+    const singleCustom = enforceMinReviewMaxLoops([
+      { id: 'impl', name: '实施', kind: 'execute', participants: ['implementer'], maxLoops: 1 },
+      { id: 'rev', name: '单审', kind: 'parallel_review', participants: ['r1'], maxLoops: 2 },
+      { id: 'fix', name: '修复', kind: 'triage', participants: ['implementer'], loopTargetStepId: 'rev', maxLoops: 2 },
+    ]);
+    assert.equal(singleCustom.upgraded.length, 0);
+    assert.equal(singleCustom.steps[1].maxLoops, 2);
+    assert.equal(singleCustom.steps[2].maxLoops, 2);
+
+    const dualCustom = enforceMinReviewMaxLoops([
+      { id: 'rev', name: '双审', kind: 'parallel_review', participants: ['r1', 'r2'], maxLoops: 2 },
+      { id: 'fix', name: '修复', kind: 'triage', participants: ['owner'], loopTargetStepId: 'rev', maxLoops: 2 },
+    ]);
+    assert.equal(dualCustom.steps[0].maxLoops, 5);
+    assert.equal(dualCustom.upgraded.length, 1);
   } finally {
     await fs.rm(base, { recursive: true, force: true });
   }

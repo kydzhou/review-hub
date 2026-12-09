@@ -63,6 +63,9 @@ export function getParticipantLatestConclusion(run, pid) {
         tagLabel = blocking > 0 ? `⚠️ ${blocking} 项阻塞` : '⚠️ 发现需修问题';
         tagCls = 'warning';
       }
+      const designIdeas = Array.isArray(mine.designIdeas)
+        ? mine.designIdeas.map((s) => String(s || '').trim()).filter(Boolean)
+        : [];
       return {
         hasConclusion: true,
         tagLabel,
@@ -73,6 +76,7 @@ export function getParticipantLatestConclusion(run, pid) {
         issueCount: issues.length,
         blockingCount: blocking,
         p2Count,
+        designIdeas,
       };
     }
 

@@ -867,7 +867,7 @@ test('External resultFilePath keeps Design/Implementer chat replies 100% JSON-fr
   await fs.rm(tmpDir, { recursive: true, force: true });
 });
 
-test('All 7 presets validate cleanly and design_led_full auto-dispatches unless design changed, ending with plain closing report', async () => {
+test('All 8 presets validate cleanly and design_led_full auto-dispatches unless design changed, ending with plain closing report', async () => {
   const presets = listPresetSummaries();
   assert.deepEqual(
     presets.map((p) => p.id),
@@ -876,6 +876,7 @@ test('All 7 presets validate cleanly and design_led_full auto-dispatches unless 
       'design_ready_impl',
       'd_triage_code_review',
       'fast_code_review',
+      'impl_quick_review',
       'quick_single_review',
       'prose_dual_review',
       'sample_gated_batch',

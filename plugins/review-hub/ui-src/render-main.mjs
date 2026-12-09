@@ -725,6 +725,16 @@ export function renderParticipantCardsSection(run) {
             </div>
           </div>
           <div style="font-size:12.5px;line-height:1.55;">${esc(conc.summary)}</div>
+          ${
+            conc.designIdeas?.length > 0
+              ? `<div style="margin-top:6px;padding:7px 10px;border-radius:7px;background:var(--rh-bg);border:1px solid var(--rh-border);font-size:12px;color:var(--rh-text-2);display:flex;flex-direction:column;gap:4px;">
+                   <strong style="color:var(--rh-text);">💡 评审补充的设计思路（非阻塞参考，${conc.designIdeas.length} 条）</strong>
+                   ${conc.designIdeas
+                     .map((idea) => `<div style="white-space:pre-wrap;">• ${esc(idea)}</div>`)
+                     .join('')}
+                 </div>`
+              : ''
+          }
         </div>
       `;
     }
@@ -806,9 +816,9 @@ export function renderParticipantCardsSection(run) {
                                data-open-summary-pid="${esc(ep.id)}"
                                data-conclusion-slot-pid="${esc(ep.id)}"
                                style="${inCurrentRound ? 'display:none;' : ''}"
-                               title="点击查看最近一轮大白话摘要"
+                               title="${conc.designIdeas?.length > 0 ? '点击查看最近一轮大白话摘要与评审补充的设计思路' : '点击查看最近一轮大白话摘要'}"
                              >
-                               ${esc(conc.tagLabel)}
+                               ${esc(conc.tagLabel)}${conc.designIdeas?.length > 0 ? ` · 💡 ${conc.designIdeas.length} 思路` : ''}
                              </button>`
                           : `<span class="pill" data-conclusion-slot-pid="${esc(ep.id)}" style="opacity:0.65;${inCurrentRound ? 'display:none;' : ''}">暂无结论</span>`
                       }

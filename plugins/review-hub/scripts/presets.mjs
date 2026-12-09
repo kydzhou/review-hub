@@ -48,9 +48,9 @@ export const LEGACY_V1_MIGRATION_POLICIES = {
 export const PRESET_DEFINITIONS = {
   design_led_full: {
     id: 'design_led_full',
-    name: '设计实施分离 · 完整闭环（推荐新功能）',
+    name: '设计实施分离 · 高危全双盲（仅架构/核心状态）',
     description:
-      '设计双审 → D 核实修稿（↺）→ D 确认定稿交 A → A 写代码 → 代码双审 → D 评估定调给 A 下指令 → A 改码（↺）→ 回 D 大白话结案汇报（仅评审只读，D 和 A 均可写）',
+      '【高危重审档】仅限涉及共享状态、存读档/迁移/回滚、权限安全或跨多域核心架构的新功能：设计双审 → D 修稿(↺) → D 定稿交 A → A 落地 → 代码双审 → D 定调给 A(↺) → 回 D 结案',
     template: 'code',
     defaultContextWarnPct: 70,
     defaultReviewerAutoRotatePct: 0,
@@ -383,11 +383,48 @@ export const PRESET_DEFINITIONS = {
     },
   },
 
+  impl_quick_review: {
+    id: 'impl_quick_review',
+    name: '常规小功能 · 落地 + 单 AgY 快审（省额度）',
+    description:
+      '【常规轻量档 · 未写代码】适合局部 UI、单个面板、独立小功能、配置或文案调整：直接落地代码 → 送审前本地机检 → 1 位 AgY 快审（0 Codex，上限 2 轮）→ 修真缺陷（↺）→ 大白话结案',
+    template: 'code',
+    defaultContextWarnPct: 65,
+    defaultReviewerAutoRotatePct: 0,
+    defaultImplementerAutoRotatePct: 0,
+    buildParticipants({ currentAgyId = null } = {}) {
+      return PRESET_DEFINITIONS.quick_single_review.buildParticipants({ currentAgyId });
+    },
+    buildSteps() {
+      return [
+        {
+          id: 'step_implement',
+          name: '主责对话落地实现并本地验证',
+          kind: 'execute',
+          participants: ['implementer'],
+          writePolicy: 'workspace-write',
+          triageMode: null,
+          delegateTargetStepId: null,
+          focus: 'code',
+          attachCoupling: false,
+          instructions:
+            '按需求与架构不变量完成本批局部改动，在唯一入口落地并跑通本地检查/专项测试，随后自动进入单评委快审。',
+          onPass: 'next',
+          loopTargetStepId: null,
+          maxLoops: 1,
+          status: 'pending',
+          runCount: 0,
+        },
+        ...PRESET_DEFINITIONS.quick_single_review.buildSteps(),
+      ];
+    },
+  },
+
   quick_single_review: {
     id: 'quick_single_review',
-    name: '常规改动 · 单 AgY 快审（省额度）',
+    name: '已有代码 · 单 AgY 快审（省额度）',
     description:
-      '1 位 AgY 只读评委单审（不消耗 Codex，仅拦正常使用必撞的 P0/P1 真缺陷）→ 主责对话核实修复（↺）→ 大白话结案汇报（适合局部 UI、独立小功能、单点修复）',
+      '【常规轻量档 · 已有代码】1 位 AgY 只读评委单审（不消耗 Codex，仅拦正常使用必撞的 P0/P1 真缺陷）→ 主责对话核实修复（↺）→ 大白话结案汇报（适合局部 UI、独立小功能、单点修复）',
     template: 'code',
     defaultContextWarnPct: 65,
     defaultReviewerAutoRotatePct: 0,

@@ -247,7 +247,7 @@ server.registerTool(
       preReviewCheckSource: preCheckInfo?.source || 'none',
       riskAssessment: impact?.riskAssessment || null,
       riskTierPolicy:
-        '分层选型原则（硬指标兜底，只升不乱降）：当 riskAssessment.tier === "high"（命中横切枢纽/跨多域/核心状态路径/大改动）或需求本身涉及共享状态、存读档、迁移、回滚时，必须选用双盲重审预设（design_led_full / d_triage_code_review / fast_code_review / sample_gated_batch），严禁私自降级为单审；当 riskAssessment.tier === "low"（局部 UI、普通文案、独立小功能或单点修复）且语义无高危副作用时，优先选用 quick_single_review（单 AgY 快审，不消耗 Codex）。',
+        '三档对号入座选型原则（既防高危漏审，也防小活儿过度开顶配）：①【高危重审档】仅当 riskAssessment.tier === "high"（命中横切枢纽/跨多域/高危路径/大改动）或需求本身明确涉及共享状态、存读档/迁移/回滚、权限安全、核心引擎时，必须选用双盲重审预设（design_led_full / d_triage_code_review），严禁私自降为单审；②【中档代码双审】设计口径已清晰、只需代码双审把关时选 design_ready_impl / fast_code_review（跳过设计双审）；③【常规轻量单审档】凡属局部 UI、单个面板、独立小功能、配置/文案微调或单点 Bug 修复，必须主动选用单 AgY 快审（未写代码选 impl_quick_review，已有代码选 quick_single_review，0 Codex、上限 2 轮），严禁把小活儿硬塞进 8 步 design_led_full！当 riskAssessment.tier === "unknown"（尚未写代码）时，按需求本身风险直接分流，不要习惯性默认选 design_led_full；且必须在 rationale 开头标明「【高危重审】/【中档双审】/【常规轻量】」及定级理由。',
       agyConversations: pickers.agyConversations.slice(0, 15).map((c) => ({
         id: c.id,
         title: c.title,
@@ -291,17 +291,18 @@ server.registerTool(
   {
     title: '创建待启动工作流草案',
     description:
-      '创建待启动工作流草案（draft），绝不自动执行。内置预设仅评审与人工闸门只读，D/A 全部可写并以显式 triageMode / delegateTargetStepId 区分职责；请严格按 review_hub_inspect.riskAssessment 分层选型（高危/跨多域/核心状态必须双盲重审严禁降级，局部常规小改动优先选 quick_single_review 单 AgY 快审省额度）；并行评审槽位默认必须选最高思考强度（AgY 如 gemini-4-neon-xhigh，Codex 如 ultra/max，严禁自行选 high，未传 allowLowerReviewerEffort=true 时总控台也会自动拉齐）；Codex 槽位可按需传 serviceTier（"fast"/"ultrafast"）控制单对话速度；invariants 须写 3～5 条一句话架构/边界硬红线（第 1 条声明真实运行环境与非目标边界，勿塞验收命令或零散功能细目）；涉及文案文风、UI 体感或大批量内容扩写建议优先选用 sample_gated_batch（或插入 kind="gate" 人工样张确认闸门）。',
+      '创建待启动工作流草案（draft），绝不自动执行。内置预设仅评审与人工闸门只读，D/A 全部可写并以显式 triageMode / delegateTargetStepId 区分职责；请严格按三档对号入座选型（高危/核心状态/跨多域必须双盲重审；设计已定选 design_ready_impl/fast_code_review；局部 UI、独立小功能、单点修复等常规改动必须主动选单 AgY 快审 impl_quick_review 或 quick_single_review，严禁小活儿惯性开 8 步 design_led_full），并在 rationale 开头写明「【高危重审】/【中档双审】/【常规轻量】」理由；并行评审槽位默认选用所选模型最高思考强度（单评委轻量流允许 maxLoops=2）；Codex 槽位可按需传 serviceTier（"fast"/"ultrafast"）控制单对话速度；invariants 须写 3～5 条一句话架构/边界硬红线（第 1 条声明真实运行环境与非目标边界）；涉及文案文风、UI 体感或大批量内容扩写优先选用 sample_gated_batch。',
     inputSchema: z.object({
       title: z.string().describe('工单标题'),
       goal: z.string().optional().describe('任务目标与范围说明'),
-      rationale: z.string().optional().describe('向用户简述编排理由'),
+      rationale: z.string().optional().describe('向用户简述编排理由（开头须标明【高危重审】/【中档双审】/【常规轻量】及定级依据）'),
       presetId: z
         .enum([
           'design_led_full',
           'design_ready_impl',
           'd_triage_code_review',
           'fast_code_review',
+          'impl_quick_review',
           'quick_single_review',
           'prose_dual_review',
           'sample_gated_batch',
@@ -333,7 +334,7 @@ server.registerTool(
     let effectiveStepsInput = args.steps;
     let upgradedReviewers = [];
     let upgradedMaxLoops = [];
-    const isQuickSinglePreset = args.presetId === 'quick_single_review';
+    const isQuickSinglePreset = args.presetId === 'quick_single_review' || args.presetId === 'impl_quick_review';
     if (
       Array.isArray(args.steps) &&
       args.steps.length > 0 &&
