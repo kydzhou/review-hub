@@ -13,6 +13,7 @@ import { resolveEffectiveTriageMode, resolveEffectiveWritePolicy } from '../sche
 import {
   resolveDesignerEscalationTarget,
   resolveHistoryReviewFocus,
+  shouldUseCompactInvariantsAnchor,
   isCleanReviewerPass,
   validateStructuredReceipt,
   readStructuredResult,
@@ -78,6 +79,13 @@ class WorkStepsMixin {
     const resultFilePath = policy.canWriteResultFile ? path.join(artifactsDir, `${pid}-triage-result.json`) : '';
     if (resultFilePath) await fs.unlink(resultFilePath).catch(() => {});
 
+    const triageHandoff = rotatedHandoffs?.get(pid) || '';
+    const triageFocus = step.focus || 'code';
+    const triageCompactInvariants = shouldUseCompactInvariantsAnchor(ep, {
+      focus: triageFocus,
+      ephemeralSession: ephemeralSlotSet.has(pid),
+      priorSessionHandoff: triageHandoff,
+    });
     const promptText = buildTriageStepPrompt({
       run,
       step,
@@ -85,13 +93,14 @@ class WorkStepsMixin {
       reviewOutcomes,
       impactMarkdown: impactPromptMarkdown || '',
       preReviewCheckMarkdown,
-      priorSessionHandoff: rotatedHandoffs?.get(pid) || '',
+      priorSessionHandoff: triageHandoff,
       docPaths: allDocs,
       userDecisionNote: noteForThisStep,
       needExtractInvariants,
       triageMode,
       canWriteResultFile: policy.canWriteResultFile,
       resultFilePath,
+      compactInvariants: triageCompactInvariants,
     });
 
     const res = await this._runTrackedTurn(
@@ -122,6 +131,7 @@ class WorkStepsMixin {
         stepKind: step.kind,
         stepRunCount: step.runCount,
         defaultRunningStatusMsg,
+        fullAnchorFocus: triageCompactInvariants ? '' : triageFocus,
       },
     );
 
@@ -230,6 +240,13 @@ class WorkStepsMixin {
     const resultFilePath = policy.canWriteResultFile ? path.join(artifactsDir, `${pid}-execute-result.json`) : '';
     if (resultFilePath) await fs.unlink(resultFilePath).catch(() => {});
 
+    const execHandoff = rotatedHandoffs?.get(pid) || '';
+    const execFocus = step.focus || 'code';
+    const execCompactInvariants = shouldUseCompactInvariantsAnchor(ep, {
+      focus: execFocus,
+      ephemeralSession: ephemeralSlotSet.has(pid),
+      priorSessionHandoff: execHandoff,
+    });
     const promptText = buildExecuteStepPrompt({
       run,
       step,
@@ -239,13 +256,14 @@ class WorkStepsMixin {
       upstreamTriage,
       upstreamDesignerEscalation,
       upstreamReviewOutcomes,
-      priorSessionHandoff: rotatedHandoffs?.get(pid) || '',
+      priorSessionHandoff: execHandoff,
       hadPriorDesignRevision,
       docPaths: allDocs,
       userDecisionNote: noteForThisStep,
       needExtractInvariants,
       canWriteResultFile: policy.canWriteResultFile,
       resultFilePath,
+      compactInvariants: execCompactInvariants,
     });
 
     let currentEp = ep;
@@ -281,6 +299,7 @@ class WorkStepsMixin {
         stepKind: step.kind,
         stepRunCount: step.runCount,
         defaultRunningStatusMsg,
+        fullAnchorFocus: execCompactInvariants ? '' : execFocus,
       },
     );
 
@@ -335,6 +354,7 @@ class WorkStepsMixin {
             cur.participants[pid].mode = 'new';
             cur.participants[pid].creationOrigin = 'hub_spawned';
             cur.participants[pid].title = '';
+            cur.participants[pid].lastFullAnchorKey = '';
           }
           cur.logs = [
             ...(cur.logs || []).slice(-80),
@@ -395,6 +415,7 @@ class WorkStepsMixin {
           stepKind: step.kind,
           stepRunCount: step.runCount,
           defaultRunningStatusMsg,
+          fullAnchorFocus: execFocus,
         },
       );
       attemptRecord = await this.store.writeAttemptLedger(run.id, currentExecId, step.id, step.runCount, pid, {
@@ -470,6 +491,7 @@ class WorkStepsMixin {
           stepKind: step.kind,
           stepRunCount: step.runCount,
           defaultRunningStatusMsg,
+          fullAnchorFocus: execFocus,
         },
       );
       attemptRecord = await this.store.writeAttemptLedger(run.id, currentExecId, step.id, step.runCount, pid, {
@@ -600,6 +622,13 @@ class WorkStepsMixin {
     const resultFilePath = policy.canWriteResultFile ? path.join(artifactsDir, `${pid}-escalation-result.json`) : '';
     if (resultFilePath) await fs.unlink(resultFilePath).catch(() => {});
 
+    const escHandoff = rotatedHandoffs?.get(pid) || '';
+    const escFocus = step.focus || 'code';
+    const escCompactInvariants = shouldUseCompactInvariantsAnchor(ep, {
+      focus: escFocus,
+      ephemeralSession: ephemeralSlotSet.has(pid),
+      priorSessionHandoff: escHandoff,
+    });
     const promptText = buildDesignerEscalationPrompt({
       run,
       step,
@@ -607,10 +636,11 @@ class WorkStepsMixin {
       escalation,
       docPaths: allDocs,
       impactMarkdown: effectiveImpactMd,
-      priorSessionHandoff: rotatedHandoffs?.get(pid) || '',
+      priorSessionHandoff: escHandoff,
       userDecisionNote: noteForThisStep,
       canWriteResultFile: policy.canWriteResultFile,
       resultFilePath,
+      compactInvariants: escCompactInvariants,
     });
 
     const res = await this._runTrackedTurn(
@@ -641,6 +671,7 @@ class WorkStepsMixin {
         stepKind: 'designer_escalation',
         stepRunCount: effStepRunCount,
         defaultRunningStatusMsg,
+        fullAnchorFocus: escCompactInvariants ? '' : escFocus,
       },
     );
 

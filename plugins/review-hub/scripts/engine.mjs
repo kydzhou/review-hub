@@ -41,6 +41,8 @@ export {
   isIssueBlockingForFocus,
   classifyReviewIssuesForFocus,
   resolveHistoryReviewFocus,
+  buildFullAnchorKey,
+  shouldUseCompactInvariantsAnchor,
   validateStructuredReceipt,
   normalizeReviewerOutcome,
   deduplicateRoundIssueIds,

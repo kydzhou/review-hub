@@ -18,6 +18,8 @@ export {
   isIssueBlockingForFocus,
   classifyReviewIssuesForFocus,
   resolveHistoryReviewFocus,
+  buildFullAnchorKey,
+  shouldUseCompactInvariantsAnchor,
 } from './routing/roles-and-sidebar.mjs';
 
 export {

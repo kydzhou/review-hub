@@ -235,6 +235,7 @@ export function normalizeParticipant(
     userTakenOver: Boolean(raw.userTakenOver),
     ...(raw.lastPreCompactUsedTokens ? { lastPreCompactUsedTokens: Number(raw.lastPreCompactUsedTokens) } : {}),
     ...(raw.lastDirectChatAt ? { lastDirectChatAt: String(raw.lastDirectChatAt) } : {}),
+    ...(raw.lastFullAnchorKey ? { lastFullAnchorKey: String(raw.lastFullAnchorKey) } : {}),
   };
 }
 

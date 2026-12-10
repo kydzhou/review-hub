@@ -487,6 +487,7 @@ class RunnerPreflightMixin {
               ep.mode = 'new';
               ep.creationOrigin = 'hub_spawned';
               ep.title = '';
+              ep.lastFullAnchorKey = '';
               cur.logs = [
                 ...(cur.logs || []).slice(-80),
                 {
@@ -531,6 +532,7 @@ class RunnerPreflightMixin {
               cur.participants[pid].mode = 'new';
               cur.participants[pid].creationOrigin = 'hub_spawned';
               cur.participants[pid].title = '';
+              cur.participants[pid].lastFullAnchorKey = '';
               cur.logs = [
                 ...(cur.logs || []).slice(-80),
                 { at: new Date().toISOString(), text: `♻️ 实施槽位「${ep.label}」水位达 ${ctx.pct.toFixed(1)}%，已自动换新会话` },
@@ -574,6 +576,9 @@ class RunnerPreflightMixin {
                   { at: new Date().toISOString(), text: '⚡ 已切换为自动压缩不停模式，跳过手动压缩暂停并继续执行本阶段' },
                 ];
                 return;
+              }
+              if (cur.participants?.[pid]) {
+                cur.participants[pid].lastFullAnchorKey = '';
               }
               cur.steps[stepIdx].status = 'paused';
               cur.status = 'paused_context_high';

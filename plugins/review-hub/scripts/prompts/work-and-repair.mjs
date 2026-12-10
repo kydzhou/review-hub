@@ -21,6 +21,7 @@ export function buildExecuteStepPrompt({
   needExtractInvariants = false,
   canWriteResultFile = true,
   resultFilePath = '',
+  compactInvariants = false,
 }) {
   const isReadOnly = step.writePolicy !== 'workspace-write';
   const isDesignFinalize = !isReadOnly && step.focus === 'design';
@@ -104,9 +105,17 @@ export function buildExecuteStepPrompt({
       lines.push('');
       lines.push('### ✅ 核准落地的修改指令');
       directives.forEach((d, i) => lines.push(`${i + 1}. ${d}`));
-    }
-
-    if (accepted.length > 0) {
+      if (accepted.length > 0) {
+        const directivesJoined = directives.join('\n');
+        lines.push('');
+        lines.push('### 📎 对应核准条目索引（完整改法见上方指令，不重复展开）');
+        for (const item of accepted) {
+          const epCheck = String(item.entry_point_check || '').trim();
+          const showEpCheck = epCheck && !directivesJoined.includes(epCheck);
+          lines.push(`- **[${item.issue_id}] ${item.action}**${showEpCheck ? `（唯一入口：${epCheck}）` : ''}`);
+        }
+      }
+    } else if (accepted.length > 0) {
       lines.push('');
       lines.push('### ✅ 核准采纳的条目明细');
       for (const item of accepted) {
@@ -215,7 +224,7 @@ export function buildExecuteStepPrompt({
   );
 
   lines.push('');
-  lines.push(buildInvariantsAnchor(run, { focus: step?.focus || 'code' }));
+  lines.push(buildInvariantsAnchor(run, { focus: step?.focus || 'code', reusedSession: Boolean(compactInvariants) }));
 
   lines.push('');
   const useFileReceipt = Boolean(canWriteResultFile && resultFilePath);
@@ -305,6 +314,7 @@ export function buildDesignerEscalationPrompt({
   userDecisionNote = '',
   canWriteResultFile = true,
   resultFilePath = '',
+  compactInvariants = false,
 }) {
   const implLabel = escalation?.implementerLabel || '实施对话 A';
   const escKind =
@@ -377,7 +387,7 @@ export function buildDesignerEscalationPrompt({
   );
 
   lines.push('');
-  lines.push(buildInvariantsAnchor(run));
+  lines.push(buildInvariantsAnchor(run, { focus: step?.focus || 'code', reusedSession: Boolean(compactInvariants) }));
 
   lines.push('');
   const useFileReceipt = Boolean(canWriteResultFile && resultFilePath);
@@ -620,7 +630,7 @@ export function buildPreCompactSyncPrompt({
     );
   }
   lines.push(
-    '2. **架构不变量精简合并（严格控制在 3～6 条，绝不无脑堆长）**：对照下方现有不变量，**合并同类项、剔除已过时或重复的条文**，输出最新最硬的 3～6 条核心约束（每条尽量精炼在一句话以内，且**第 1 条须明确或保留本项目的真实运行环境与非目标边界**），总控台将自动覆盖锁定，供 `/compact` 之后继续热注入防遗忘。',
+    '2. **架构不变量精简合并（严格控制在 3～6 条，绝不无脑堆长）**：对照下方现有不变量，**合并同类项、剔除已过时或重复的条文**，输出最新最硬的 3～6 条核心约束（每条精炼为 1 句短话、建议 ≤ 60 字，勿写段落小作文，且**第 1 条须明确或保留本项目的真实运行环境与非目标边界**），总控台将自动覆盖锁定，供 `/compact` 之后继续热注入防遗忘。',
   );
   lines.push('');
   lines.push(buildInvariantsAnchor(run, { compact: true }));

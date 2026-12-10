@@ -22,7 +22,7 @@ export function parseReviewHubJson(rawText) {
   return { parsed: null, parseOk: false };
 }
 
-export function buildInvariantsAnchor(run, { compact = false, focus = 'code' } = {}) {
+export function buildInvariantsAnchor(run, { compact = false, reusedSession = false, focus = 'code' } = {}) {
   const invs = Array.isArray(run.invariants)
     ? run.invariants.filter((s) => String(s || '').trim())
     : [];
@@ -30,9 +30,11 @@ export function buildInvariantsAnchor(run, { compact = false, focus = 'code' } =
   const lines = [];
   lines.push('---');
   lines.push(
-    compact
-      ? '## 🔒 当前工单架构不变量（供精简合并对照）'
-      : '## 🔒 本工单架构不变量与反补丁铁律（每步热注入 · 最高优先级）',
+    reusedSession
+      ? '## 🔒 本工单架构不变量（同会话延续 · 精简热注入）'
+      : compact
+        ? '## 🔒 当前工单架构不变量（供精简合并对照）'
+        : '## 🔒 本工单架构不变量与反补丁铁律（每步热注入 · 最高优先级）',
   );
   if (invs.length > 0) {
     invs.forEach((item, idx) => {
@@ -40,8 +42,14 @@ export function buildInvariantsAnchor(run, { compact = false, focus = 'code' } =
     });
   } else {
     lines.push(
-      '（当前尚未锁定自定义不变量；请遵循项目 `AGENTS.md` 共享规则单一入口与禁止补丁式修复原则，并在回复 JSON 的 `invariants` 字段提炼 3～5 条一句话架构/边界硬红线——其中**第 1 条须明确当前项目的真实运行环境与非目标边界**，如单人本地工具/单机应用还是高并发多租户服务；勿将验收测试命令、文档同步清单或零散功能细目塞进不变量。）',
+      '（当前尚未锁定自定义不变量；请遵循项目 `AGENTS.md` 共享规则单一入口与禁止补丁式修复原则，并在回复 JSON 的 `invariants` 字段提炼 3～5 条一句话短红线（每条建议 ≤ 60 字，严禁写成段落小作文）——其中**第 1 条须明确当前项目的真实运行环境与非目标边界**，如单人本地工具/单机应用还是高并发多租户服务；勿将验收测试命令、文档同步清单或零散功能细目塞进不变量。）',
     );
+  }
+  if (reusedSession) {
+    lines.push(
+      '- （同会话延续：继续严守上文已注入的「反补丁单一入口、模块内聚与务实风险标尺」铁律，不重复赘述。）',
+    );
+    return lines.join('\n');
   }
   if (compact) {
     return lines.join('\n');

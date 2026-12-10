@@ -20,6 +20,7 @@ export function buildParallelReviewPrompt({
   frozenDocs = [],
   userDecisionNote = '',
   existingSessionWarning = false,
+  compactInvariants = false,
 }) {
   const focus = step.focus || 'code';
   const isDesign = focus === 'design';
@@ -158,7 +159,7 @@ export function buildParallelReviewPrompt({
   }
 
   lines.push('');
-  lines.push(buildInvariantsAnchor(run, { focus }));
+  lines.push(buildInvariantsAnchor(run, { focus, reusedSession: Boolean(compactInvariants) }));
 
   lines.push('');
   lines.push('## 输出格式要求（节省额度：严禁重复写两遍问题明细！）');
@@ -229,6 +230,7 @@ export function buildTriageStepPrompt({
   triageMode = 'direct_fix',
   canWriteResultFile = true,
   resultFilePath = '',
+  compactInvariants = false,
 }) {
   const isDelegate = triageMode === 'delegate_to_execute';
   const isDesignTriage = !isDelegate && (step?.focus || 'code') === 'design';
@@ -373,7 +375,7 @@ export function buildTriageStepPrompt({
     lines.push('');
   }
 
-  lines.push(buildInvariantsAnchor(run, { focus: step?.focus || 'code' }));
+  lines.push(buildInvariantsAnchor(run, { focus: step?.focus || 'code', reusedSession: Boolean(compactInvariants) }));
 
   lines.push('');
   const useFileReceipt = Boolean(canWriteResultFile && resultFilePath);
@@ -391,7 +393,7 @@ export function buildTriageStepPrompt({
   }
   if (needExtractInvariants) {
     lines.push(
-      '（提示：当前工单尚未填写架构不变量，请顺便在 `invariants` 数组中提炼 3～5 条本任务硬性架构不变量——其中**第 1 条须明确当前项目的真实运行环境与非目标边界**，供后续每步自动锁定注入。）',
+      '（提示：当前工单尚未填写架构不变量，请顺便在 `invariants` 数组中提炼 3～5 条本任务硬性架构不变量，每条精炼为 1 句短话（建议 ≤ 60 字，勿写段落小作文）——其中**第 1 条须明确当前项目的真实运行环境与非目标边界**，供后续每步自动锁定注入。）',
     );
   }
   lines.push(useFileReceipt ? '```json' : '```review-hub-json');

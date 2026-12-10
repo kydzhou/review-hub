@@ -31,6 +31,8 @@ import {
   shouldPauseOnContextHigh,
   enforceMinReviewMaxLoops,
   buildClosingAuditSummaryMarkdown,
+  buildFullAnchorKey,
+  shouldUseCompactInvariantsAnchor,
 } from '../scripts/engine.mjs';
 import {
   detectDraftReviewerMode,
@@ -1271,6 +1273,137 @@ test('breakpoint audit fixes: isolated createRuntimePaths guard, pre-check zero-
     assert.match(routeBFinalizePrompt, /评委提请用户拍板的业务 \/ 产品分歧/);
     assert.match(routeBFinalizePrompt, /详情页偏好抽屉滑出还是独立弹窗/);
     assert.match(routeBFinalizePrompt, /做减法：复用现有卡片组件省掉新页面/);
+
+    // 8. Context slimming: (1) `step_a_apply_fixes` deduplicates `fix_directives` vs `dispositions`,
+    //    and (2) session-aware invariants anchor sends FULL anchor to new/rotated/ephemeral/focus-switched/post-compact
+    //    sessions while sending COMPACT anchor on consecutive same-session same-focus turns!
+    const execWithDirectives = buildExecuteStepPrompt({
+      run: { id: 'rh-slim', title: '瘦身测试', invariants: ['单机桌面工具', '唯一入口'] },
+      step: normalizeStep({ id: 'step_a_apply_fixes', name: 'A 返修', kind: 'execute', focus: 'code', participants: ['implementer'] }, 0),
+      upstreamTriage: {
+        summary: '已裁决 2 项',
+        fix_directives: ['1. 在 core/store.mjs 统一修复写入顺序并补单测'],
+        dispositions: [
+          {
+            issue_id: 'R1-1',
+            action: 'ACCEPT_FIX',
+            reason: '超长重复核实理由_SHOULD_NOT_REPEAT_WHEN_DIRECTIVES_PRESENT',
+            entry_point_check: 'core/store.mjs:writeAtomic',
+          },
+          {
+            issue_id: 'R2-1',
+            action: 'REJECT',
+            reason: '极端理论假设无需改动',
+            entry_point_check: '无需改动',
+          },
+        ],
+      },
+    });
+    assert.match(execWithDirectives, /核准落地的修改指令/);
+    assert.match(execWithDirectives, /对应核准条目索引/);
+    assert.match(execWithDirectives, /core\/store\.mjs:writeAtomic/);
+    assert.doesNotMatch(execWithDirectives, /SHOULD_NOT_REPEAT_WHEN_DIRECTIVES_PRESENT/);
+    assert.match(execWithDirectives, /已驳回条目/);
+    assert.match(execWithDirectives, /极端理论假设无需改动/);
+
+    // Fallback when `fix_directives` is empty MUST still include full accepted `reason`!
+    const execNoDirectives = buildExecuteStepPrompt({
+      run: { id: 'rh-slim', title: '瘦身测试', invariants: ['单机桌面工具'] },
+      step: normalizeStep({ id: 'step_a_apply_fixes', name: 'A 返修', kind: 'execute', focus: 'code', participants: ['implementer'] }, 0),
+      upstreamTriage: {
+        summary: '无独立指令列表',
+        dispositions: [
+          { issue_id: 'R1-1', action: 'ACCEPT_FIX', reason: '完整理由必须保留', entry_point_check: 'core/store.mjs' },
+        ],
+      },
+    });
+    assert.match(execNoDirectives, /核准采纳的条目明细/);
+    assert.match(execNoDirectives, /完整理由必须保留/);
+
+    // Pure `shouldUseCompactInvariantsAnchor` decision matrix
+    const freshEp = { id: 'a', sessionId: null, lastFullAnchorKey: '' };
+    const existingFirstEp = { id: 'd', sessionId: 'conv-d-1', lastFullAnchorKey: '' };
+    const reusedCodeEp = { id: 'd', sessionId: 'conv-d-1', lastFullAnchorKey: buildFullAnchorKey('conv-d-1', 'code') };
+    assert.equal(shouldUseCompactInvariantsAnchor(freshEp, { focus: 'code' }), false);
+    assert.equal(shouldUseCompactInvariantsAnchor(existingFirstEp, { focus: 'code' }), false);
+    assert.equal(shouldUseCompactInvariantsAnchor(reusedCodeEp, { focus: 'code' }), true);
+    assert.equal(shouldUseCompactInvariantsAnchor(reusedCodeEp, { focus: 'design' }), false, 'focus switch MUST send FULL anchor');
+    assert.equal(shouldUseCompactInvariantsAnchor(reusedCodeEp, { focus: 'code', ephemeralSession: true }), false);
+    assert.equal(shouldUseCompactInvariantsAnchor(reusedCodeEp, { focus: 'code', priorSessionHandoff: '新会话交接' }), false);
+
+    // E2E verification: Implementer A gets FULL anchor on Turn 1 (`step_implement`, brand-new session),
+    // COMPACT anchor on Turn 2 (`step_a_apply_fixes`, reused same session), AND FULL anchor again if rotated mid-run!
+    const implPromptsSeen = [];
+    let codeRevCallsSlim = 0;
+    const runSlim = await store.createRun({
+      title: '同会话精简锚点与中途换新全量锚点端到端测试',
+      workspacePath: ws,
+      autoFlow: true,
+      invariants: ['单机工具，不堆重锁', '共享状态唯一入口'],
+      participants: {
+        implementer: { id: 'implementer', label: '实施 A', provider: 'agy', defaultWritePolicy: 'workspace-write' },
+        r1: { id: 'r1', label: '评审 1', provider: 'codex', defaultWritePolicy: 'read-only' },
+      },
+      steps: [
+        { id: 'step_implement', name: 'A 实施', kind: 'execute', focus: 'code', participants: ['implementer'] },
+        { id: 'step_code_review', name: '代码审', kind: 'parallel_review', focus: 'code', participants: ['r1'], onPass: 'complete', maxLoops: 3 },
+        { id: 'step_a_triage_fix', name: 'A 返修', kind: 'triage', focus: 'code', participants: ['implementer'], loopTargetStepId: 'step_code_review', maxLoops: 3 },
+      ],
+    });
+    const revPromptsSeen = [];
+    const runnerSlim = new ReviewHubRunner({
+      store,
+      runTurn: async ({ role, promptText, resultFilePath }) => {
+        if (role === 'implementer') {
+          implPromptsSeen.push(promptText);
+          const isTriage = promptText.includes('独立核实与裁决');
+          const rec = isTriage
+            ? {
+                dispositions: [{ issue_id: 'R1-1', action: 'ACCEPT_FIX', reason: '已修', entry_point_check: '唯一入口' }],
+                anti_patch_self_check: { single_entry_preserved: true, duplicate_branches_cleaned: true, notes: '已修' },
+                needs_user_decision: false,
+                summary: '修复完成',
+              }
+            : {
+                anti_patch_self_check: { single_entry_preserved: true, duplicate_branches_cleaned: true, notes: '初版完成' },
+                needs_user_decision: false,
+                summary: '初版落地',
+              };
+          if (resultFilePath) await fs.writeFile(resultFilePath, JSON.stringify(rec), 'utf8');
+          return { sessionId: 's-impl-same', replyText: '搞定' };
+        }
+        codeRevCallsSlim += 1;
+        revPromptsSeen.push(promptText);
+        if (codeRevCallsSlim === 1) {
+          return {
+            sessionId: 's-codex-same',
+            channel: 'exec',
+            replyText: fenceJson({
+              verdict: 'issues_found',
+              patch_risk: 'none',
+              issues: [{ id: 'R1-1', severity: 'P1', title: '小问题', trigger_scenario: '常规点击', evidence: 'ev' }],
+              summary: '发现 1 项',
+            }),
+          };
+        }
+        return {
+          sessionId: 's-codex-same',
+          channel: 'exec',
+          replyText: fenceJson({ verdict: 'pass', patch_risk: 'none', issues: [], summary: '复审通过' }),
+        };
+      },
+    });
+    const doneSlim = await runnerSlim.executeWorkflow(runSlim.id, { forceSkipContextCheck: true });
+    assert.equal(doneSlim.status, 'completed');
+    assert.equal(implPromptsSeen.length, 2);
+    assert.match(implPromptsSeen[0], /本工单架构不变量与反补丁铁律/, 'Turn 1 (new session) MUST get FULL anchor');
+    assert.match(implPromptsSeen[0], /务实风险标尺与范围克制/);
+    assert.match(implPromptsSeen[1], /同会话延续 · 精简热注入/, 'Turn 2 (reused same session) MUST get COMPACT anchor');
+    assert.match(implPromptsSeen[1], /共享状态唯一入口/, 'Compact anchor MUST still keep numbered invariants');
+    assert.doesNotMatch(implPromptsSeen[1], /控制单文件体量与模块内聚/, 'Compact anchor MUST omit repeated boilerplate');
+    assert.equal(revPromptsSeen.length, 2);
+    assert.match(revPromptsSeen[0], /本工单架构不变量与反补丁铁律/, 'Codex Round 1 (new thread) MUST get FULL anchor');
+    assert.match(revPromptsSeen[1], /同会话延续 · 精简热注入/, 'Codex Round 2 (same thread, same focus) MUST get COMPACT anchor');
   } finally {
     await fs.rm(base, { recursive: true, force: true });
   }

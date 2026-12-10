@@ -30,6 +30,7 @@ import {
   formatUpstreamTechnicalHandoffMarkdown,
   classifyParticipantRole,
   shouldAutoHideManagedSession,
+  buildFullAnchorKey,
 } from './receipts-and-routing.mjs';
 
 class RunnerTurnMixin {
@@ -277,6 +278,7 @@ class RunnerTurnMixin {
       stepKind = '',
       stepRunCount = 1,
       defaultRunningStatusMsg = '',
+      fullAnchorFocus = '',
     } = ctx;
 
     const turnKey = Symbol(pid);
@@ -535,6 +537,28 @@ class RunnerTurnMixin {
           autoArchived: res.autoArchived === true,
           clientId: res.clientUserMessageId || '',
         });
+      }
+
+      // Single authoritative writer for `lastFullAnchorKey`: only recorded AFTER a full-anchor turn
+      // completes cleanly on a non-ephemeral session, so retries/aborts/new sessions always get FULL rules!
+      const finalSid = String(res?.sessionId || effectiveEndpoint.sessionId || '').trim();
+      if (fullAnchorFocus && !ephemeralSession && finalSid) {
+        const anchorKey = buildFullAnchorKey(finalSid, fullAnchorFocus);
+        if (anchorKey && ep.lastFullAnchorKey !== anchorKey) {
+          await this.store
+            .mutateRun(
+              run.id,
+              (cur) => {
+                const targetEp = cur.participants?.[pid];
+                if (targetEp && (!targetEp.sessionId || targetEp.sessionId === finalSid)) {
+                  targetEp.lastFullAnchorKey = anchorKey;
+                }
+              },
+              { lockToken },
+            )
+            .catch(() => {});
+          ep.lastFullAnchorKey = anchorKey;
+        }
       }
 
       return { ...res, attemptId, attemptNonce };
@@ -853,6 +877,7 @@ class RunnerTurnMixin {
             }
             if (cur.participants?.[pid]) {
               cur.participants[pid].lastPreCompactUsedTokens = Number(ctx.used) || 0;
+              cur.participants[pid].lastFullAnchorKey = '';
             }
           },
           { lockToken },

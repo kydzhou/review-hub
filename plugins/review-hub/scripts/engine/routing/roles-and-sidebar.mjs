@@ -253,3 +253,37 @@ export function resolveHistoryReviewFocus(run, historyEntry) {
   }
   return 'code';
 }
+
+// =============================================================================
+// Single Authoritative Session-Aware Invariants Anchor Policy
+// =============================================================================
+
+export function buildFullAnchorKey(sessionId, focus = 'code') {
+  const sid = String(sessionId || '').trim();
+  if (!sid) return '';
+  const effFocus = String(focus || 'code').trim().toLowerCase() || 'code';
+  return `${sid}:${effFocus}`;
+}
+
+/**
+ * Single authoritative predicate deciding whether a prompt can use the compact
+ * reused-session invariants anchor (keeping numbered `run.invariants` + 1-line recency
+ * reminder while skipping ~500 chars of repeated anti-patch/pragmatism boilerplate):
+ * - Brand-new sessions (`!ep.sessionId`), mid-run rotated sessions (`priorSessionHandoff`),
+ *   ephemeral read-only sessions (`ephemeralSession`), first turn of an existing conversation
+ *   in this run, focus transitions (`design` <-> `code`), and first turn after `/compact`
+ *   (`lastFullAnchorKey` cleared) ALL receive the FULL anchor (`false`).
+ * - ONLY consecutive turns on the EXACT same `sessionId` + `focus` without `/compact`
+ *   use the compact anchor (`true`).
+ */
+export function shouldUseCompactInvariantsAnchor(
+  ep,
+  { focus = 'code', ephemeralSession = false, priorSessionHandoff = '' } = {},
+) {
+  if (ephemeralSession) return false;
+  if (String(priorSessionHandoff || '').trim()) return false;
+  const sid = String(ep?.sessionId || '').trim();
+  if (!sid) return false;
+  const expectedKey = buildFullAnchorKey(sid, focus);
+  return Boolean(expectedKey && ep?.lastFullAnchorKey === expectedKey);
+}

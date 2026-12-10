@@ -3,7 +3,11 @@ import { readAgyReplyAtStep } from '../../context-tail.mjs';
 import { buildParallelReviewPrompt, buildReviewFormatNudgePrompt } from '../../prompts.mjs';
 import { probeCodexTurnTerminalState } from '../../providers.mjs';
 import { sha256Hex } from '../locks.mjs';
-import { normalizeReviewerOutcome, getVerifiedRunHandoffMaterial } from '../receipts-and-routing.mjs';
+import {
+  normalizeReviewerOutcome,
+  getVerifiedRunHandoffMaterial,
+  shouldUseCompactInvariantsAnchor,
+} from '../receipts-and-routing.mjs';
 
 // =============================================================================
 // Parallel Blind-Review Single-Slot Execution & Submitted-Reply Recovery
@@ -120,25 +124,37 @@ class ParallelReviewSlotMixin {
     const { zoneADir, reviewerFrozenDocs } = await frozen.materializeForReviewer();
     const promptFilePath = path.join(zoneADir, 'prompt.md');
 
-    const buildPrompt = (handoffOverride = '') =>
-      buildParallelReviewPrompt({
-        run,
-        step,
-        iteration: step.runCount,
-        tagPrefix,
-        sourceReplyText,
-        impactMarkdown: impactPromptMarkdown || '',
-        preReviewCheckMarkdown,
-        priorTriage,
-        priorTriageSummaryPath,
-        priorSessionHandoff: handoffOverride || rotatedHandoffs?.get(pid) || '',
-        docPaths: frozen.allDocs,
-        frozenDocs: reviewerFrozenDocs,
-        userDecisionNote: noteForThisStep,
-        existingSessionWarning: ep.provider === 'agy' && Boolean(ep.sessionId),
+    const effFocus = step.focus || 'code';
+    const buildPrompt = (handoffOverride = '', targetEp = ep, isEphemeral = ephemeralSlotSet.has(pid)) => {
+      const effectiveHandoff = handoffOverride || rotatedHandoffs?.get(pid) || '';
+      const compactInvariants = shouldUseCompactInvariantsAnchor(targetEp, {
+        focus: effFocus,
+        ephemeralSession: isEphemeral,
+        priorSessionHandoff: effectiveHandoff,
       });
+      return {
+        compactInvariants,
+        promptText: buildParallelReviewPrompt({
+          run,
+          step,
+          iteration: step.runCount,
+          tagPrefix,
+          sourceReplyText,
+          impactMarkdown: impactPromptMarkdown || '',
+          preReviewCheckMarkdown,
+          priorTriage,
+          priorTriageSummaryPath,
+          priorSessionHandoff: effectiveHandoff,
+          docPaths: frozen.allDocs,
+          frozenDocs: reviewerFrozenDocs,
+          userDecisionNote: noteForThisStep,
+          existingSessionWarning: targetEp.provider === 'agy' && Boolean(targetEp.sessionId),
+          compactInvariants,
+        }),
+      };
+    };
 
-    let promptText = buildPrompt();
+    let { promptText, compactInvariants } = buildPrompt();
     let res;
     try {
       res = await this._runTrackedTurn(
@@ -171,6 +187,7 @@ class ParallelReviewSlotMixin {
           stepKind: step.kind,
           stepRunCount: step.runCount,
           defaultRunningStatusMsg,
+          fullAnchorFocus: compactInvariants ? '' : effFocus,
         },
       );
     } catch (err) {
@@ -205,6 +222,7 @@ class ParallelReviewSlotMixin {
               cur.participants[pid].mode = 'new';
               cur.participants[pid].creationOrigin = 'hub_spawned';
               cur.participants[pid].userTakenOver = false;
+              cur.participants[pid].lastFullAnchorKey = '';
             }
             cur.logs = [
               ...(cur.logs || []).slice(-80),
@@ -218,8 +236,8 @@ class ParallelReviewSlotMixin {
           },
           { lockToken },
         );
-        ep = { ...ep, sessionId: null, mode: 'new', creationOrigin: 'hub_spawned' };
-        promptText = buildPrompt(digest);
+        ep = { ...ep, sessionId: null, mode: 'new', creationOrigin: 'hub_spawned', lastFullAnchorKey: '' };
+        ({ promptText, compactInvariants } = buildPrompt(digest, ep, false));
         try {
           res = await this._runTrackedTurn(
             run,
@@ -251,6 +269,7 @@ class ParallelReviewSlotMixin {
               stepKind: step.kind,
               stepRunCount: step.runCount,
               defaultRunningStatusMsg,
+              fullAnchorFocus: compactInvariants ? '' : effFocus,
             },
           );
         } catch (retryErr) {
