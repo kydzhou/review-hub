@@ -292,7 +292,7 @@ export function buildTriageStepPrompt({
     );
     if (isDelegate) {
       lines.push(
-        '2. **保护本设计对话长期上下文**：按需精准查阅评审 `file_refs` 点到的少量争议代码行即可，把具体改码与跑全量测试交给下游实施方。',
+        '2. **保护本设计对话长期上下文**：按需精准查阅评审 `file_refs` 点到的少量争议代码行即可，把具体改码与跑测试验证交给下游实施方。',
       );
     }
     lines.push(`${isDelegate ? '3' : '2'}. 对每条问题给出四选一${isDelegate ? '裁决' : '处置'}：`);
@@ -317,7 +317,9 @@ export function buildTriageStepPrompt({
       '   - `ESCALATE_USER`：涉及业务口径、体验或范围取舍时**不要硬猜**，写出清晰选项与推荐理由，总控台将自动暂停请用户拍板。',
     );
     if (!isDelegate && !isDesignTriage) {
-      lines.push('3. 若改了代码须写明验证结果，跑测试优先用 `-q --tb=short` / `node --test` 避免 `-vv` 刷爆上下文。');
+      lines.push(
+        '3. 若改了代码须写明验证结果：**返修轮次优先跑本次改动及相邻受影响模块的定向单测与项目快检**（仅动到底层共享核心时补跑耗时全量套件），跑测试优先用 `-q --tb=short` / `node --test` 避免 `-vv` 刷爆上下文。',
+      );
     }
     lines.push(
       isDesignTriage

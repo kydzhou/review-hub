@@ -210,8 +210,11 @@ export function buildExecuteStepPrompt({
         : '2. **变更与拍板确认**：本单设计评审**首轮即直接通过**（未触发 P0 复审）。若吸收上方提醒/思路后发生了实质设计/体验变更，或上方存在待用户拍板的业务分歧，请在 JSON 设 `needs_user_decision: true` 并用大白话列清选项暂停请用户确认；否则设 `needs_user_decision: false`，总控台将自动派发实施对话开写代码。',
     );
   } else {
+    const isFixRound = Boolean(upstreamTriage || upstreamDesignerEscalation);
     lines.push(
-      '1. 遵循 `AGENTS.md` 与下方锁定的架构不变量，在唯一拥有者模块落地并补齐直接与相邻回归测试，代码改动后运行项目约定的校验命令（跑测试优先用 `pytest -q --tb=short` 或 `node --test`，避免 `-vv` 刷爆上下文）。',
+      isFixRound
+        ? '1. 遵循 `AGENTS.md` 与下方锁定的架构不变量，在唯一拥有者模块落地并补齐直接与相邻回归测试；**分层跑测提速**：返修轮次优先运行本次改动及相邻受影响模块的定向单测与项目快检（跑测试优先用 `pytest -q --tb=short` 或 `node --test`，避免 `-vv` 刷爆上下文），仅当涉及共享核心底层或指令明确要求时再跑耗时全量套件。'
+        : '1. 遵循 `AGENTS.md` 与下方锁定的架构不变量，在唯一拥有者模块落地并补齐直接与相邻回归测试；代码改动后运行项目约定的快检及受影响模块/核心回归测试（大型仓库无需对无关模块反复跑耗时全量套件，跑测试优先用 `pytest -q --tb=short` 或 `node --test`，避免 `-vv` 刷爆上下文）。',
     );
     lines.push(
       hasSeparatedDesigner

@@ -1305,6 +1305,7 @@ test('breakpoint audit fixes: isolated createRuntimePaths guard, pre-check zero-
     assert.doesNotMatch(execWithDirectives, /SHOULD_NOT_REPEAT_WHEN_DIRECTIVES_PRESENT/);
     assert.match(execWithDirectives, /已驳回条目/);
     assert.match(execWithDirectives, /极端理论假设无需改动/);
+    assert.match(execWithDirectives, /返修轮次优先运行本次改动及相邻受影响模块的定向单测与项目快检/);
 
     // Fallback when `fix_directives` is empty MUST still include full accepted `reason`!
     const execNoDirectives = buildExecuteStepPrompt({
