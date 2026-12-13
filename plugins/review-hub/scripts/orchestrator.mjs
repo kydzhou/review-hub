@@ -723,6 +723,7 @@ async function handleClaimedCommandInner(claimedPath) {
         discardCorruptReviewRound: Boolean(payload.discardCorruptReviewRound),
         discardManifestId: payload.discardManifestId ? String(payload.discardManifestId) : '',
         useEphemeralReadonlySession: Boolean(payload.useEphemeralReadonlySession),
+        allowPromptOnlyReadonly: Boolean(payload.allowPromptOnlyReadonly),
         useManagedNewCodexThread: Boolean(payload.useManagedNewCodexThread),
         skipPreReviewCheckOnce: Boolean(payload.skipPreReviewCheckOnce),
         targetParticipantId: payload.targetParticipantId || null,

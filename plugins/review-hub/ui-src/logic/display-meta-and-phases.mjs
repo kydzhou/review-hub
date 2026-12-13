@@ -489,7 +489,7 @@ export function formatCodexQuotaView(
       pillText: isSyncing ? 'Codex 额度刷新中...' : 'Codex 额度',
       tooltip: errText
         ? `暂未拿到最新 Codex 额度（${errText}）\n点击重试刷新`
-        : '点击查询当前 Codex 实时已用百分比与重置倒计时（无需打开桌面程序）',
+        : '点击查询当前 Codex 实时剩余额度与重置倒计时（无需打开桌面程序）',
       detailLine: errText ? `Codex 额度：暂不可用（${errText}）` : 'Codex 额度：点击顶栏胶囊即可拉取实时额度',
       toastText: errText ? `获取 Codex 额度失败：${errText}` : '暂未获取到 Codex 额度数据，请确认本机 Codex 已登录',
     };
@@ -498,7 +498,7 @@ export function formatCodexQuotaView(
   const windows = [quota.primary, quota.secondary].filter(Boolean);
   if (windows.length === 0) return { visible: false };
 
-  // Display the highest-utilization window on the compact pill so an almost-full short window is never hidden!
+  // Display the lowest-remaining (highest-utilization) window on the compact pill so a nearly-empty short window is never hidden!
   const headlineWin =
     windows.length > 1 && (windows[1].usedPercent ?? 0) > (windows[0].usedPercent ?? 0) ? windows[1] : windows[0];
   const headCd = formatQuotaResetCountdown(headlineWin.resetsAtMs, nowMs);
@@ -511,10 +511,11 @@ export function formatCodexQuotaView(
         ? 'warn'
         : 'ok';
 
-  const pillPct = fmtQuotaPct(headlineWin.usedPercent);
+  const pillRemPct = fmtQuotaPct(headlineWin.remainingPercent);
+  const pillUsedPct = fmtQuotaPct(headlineWin.usedPercent);
   const pillText = isSyncing
-    ? `Codex ${pillPct} 刷新中...`
-    : `Codex ${pillPct}${headCd.short ? ` · ${headCd.short}重置` : ''}`;
+    ? `Codex 剩 ${pillRemPct} 刷新中...`
+    : `Codex 剩 ${pillRemPct}${headCd.short ? ` · ${headCd.short}重置` : ''}`;
 
   const planTag = quota.planType ? quota.planType.toUpperCase() : 'Codex';
   const sourceTag =
@@ -532,7 +533,7 @@ export function formatCodexQuotaView(
       : cd.detail
         ? ` ｜ ${cd.detail}`
         : '';
-    return `${label}：已用 ${fmtQuotaPct(w.usedPercent)}（剩余 ${fmtQuotaPct(w.remainingPercent)}）${resetPart}`;
+    return `${label}：剩余 ${fmtQuotaPct(w.remainingPercent)}（已用 ${fmtQuotaPct(w.usedPercent)}）${resetPart}`;
   });
 
   const extraLines = [];
@@ -563,7 +564,7 @@ export function formatCodexQuotaView(
     .join(' · ');
 
   const headLabel = formatQuotaWindowLabel(headlineWin.windowDurationMins);
-  const toastText = `已刷新 Codex 额度：${headLabel}已用 ${pillPct}（剩余 ${fmtQuotaPct(headlineWin.remainingPercent)}）${
+  const toastText = `已刷新 Codex 额度：${headLabel}剩余 ${pillRemPct}（已用 ${pillUsedPct}）${
     headCd.detail ? (headCd.detail === '即将重置' ? '，即将重置' : `，${headCd.detail}后重置`) : ''
   }`;
 

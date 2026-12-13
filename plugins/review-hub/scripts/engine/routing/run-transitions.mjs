@@ -291,6 +291,18 @@ export function reconcilePausedRunActionSpec(run, { forceRefresh = false } = {})
     return run;
   }
 
+  if (pauseKind === 'readonly_enforcement_required') {
+    const secs = Array.isArray(run.pauseActionSpec?.secondaryActions) ? run.pauseActionSpec.secondaryActions : [];
+    const hasAllowOverride = secs.some((a) => a?.payloadFlags?.allowPromptOnlyReadonly === true);
+    if (forceRefresh || !hasAllowOverride) {
+      run.pauseActionSpec = buildPauseActionSpec(run, {
+        pauseKind: 'readonly_enforcement_required',
+        curStepIdx: curIdx,
+      });
+    }
+    return run;
+  }
+
   if (pauseKind === 'agy_external_interjection') {
     const firstPid =
       run.pauseMeta?.targetParticipantId || getEffectiveStepParticipantIds(run, curStep)[0] || curStep.participants?.[0];

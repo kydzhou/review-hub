@@ -197,12 +197,12 @@ test('UI formatCodexQuotaView & acceptHubState project topbar pill, countdown, d
   );
   assert.equal(singleView.visible, true);
   assert.equal(singleView.dotCls, 'ok');
-  assert.equal(singleView.pillText, 'Codex 19% · 5天23时重置');
-  assert.match(singleView.tooltip, /7天周期：已用 19%（剩余 81%）/);
+  assert.equal(singleView.pillText, 'Codex 剩 81% · 5天23时重置');
+  assert.match(singleView.tooltip, /7天周期：剩余 81%（已用 19%）/);
   assert.match(singleView.tooltip, /额外积分余额：384\.10/);
-  assert.match(singleView.toastText, /已刷新 Codex 额度/);
+  assert.match(singleView.toastText, /已刷新 Codex 额度：7天周期剩余 81%/);
 
-  // Dual windows: pill highlights higher-utilization 5h window while tooltip lists BOTH
+  // Dual windows: pill highlights lower-remaining 5h window while tooltip lists BOTH
   const dualView = formatCodexQuotaView(
     {
       available: true,
@@ -217,9 +217,9 @@ test('UI formatCodexQuotaView & acceptHubState project topbar pill, countdown, d
     { codexAvailable: true, nowMs },
   );
   assert.equal(dualView.dotCls, 'warn');
-  assert.equal(dualView.pillText, 'Codex 84% · 2时15分重置');
-  assert.match(dualView.tooltip, /7天周期：已用 20%/);
-  assert.match(dualView.tooltip, /5小时周期：已用 84%/);
+  assert.equal(dualView.pillText, 'Codex 剩 16% · 2时15分重置');
+  assert.match(dualView.tooltip, /7天周期：剩余 80%/);
+  assert.match(dualView.tooltip, /5小时周期：剩余 16%/);
 
   // Hidden when Codex not installed and no quota
   assert.equal(formatCodexQuotaView(null, { codexAvailable: false }).visible, false);

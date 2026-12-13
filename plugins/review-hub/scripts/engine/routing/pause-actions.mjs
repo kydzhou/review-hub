@@ -293,7 +293,18 @@ export function buildPauseActionSpec(
               payloadFlags: { useEphemeralReadonlySession: true },
             }
           : null,
-        secondaryActions: [],
+        secondaryActions: curStep
+          ? [
+              {
+                action: 'start_or_resume',
+                label: '⚠️ 放行，直接用当前已有对话只读执行（本工单生效）',
+                recipientLabel: curRecipient,
+                targetStepId: curStep.id,
+                targetStepIndex: curStepIdx,
+                payloadFlags: { allowPromptOnlyReadonly: true },
+              },
+            ]
+          : [],
       };
 
     case 'workspace_required':

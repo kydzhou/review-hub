@@ -110,6 +110,7 @@ class RunnerPreflightMixin {
       preLoopRotatedHandoffs,
       overrideOnce = false,
       ephemeralOnce = false,
+      allowPromptReadonlyOnce = false,
       skipCtxOnce = false,
       skipPreReviewCheckOnce = false,
       forceFullReviewOnce = false,
@@ -227,13 +228,34 @@ class RunnerPreflightMixin {
         return { paused: true, run };
       }
 
-      // 2b. Zero-exception AgY read-only enforcement gate
+      // 2b. AgY read-only enforcement gate (default Fail-Closed; supports ephemeral readonly OR explicit user-confirmed prompt-only reuse per sessionId on this run)
       if (policy.effectivePolicy === 'read-only' && ep.provider === 'agy' && ep.sessionId) {
         const spawned = (run.spawnedSessions || []).find((s) => s.provider === 'agy' && s.sessionId === ep.sessionId);
         const isProfileEnforced = Boolean(spawned?.readonlyProfile);
-        if (!isProfileEnforced) {
+        const isUserApprovedPromptReadonly =
+          Array.isArray(run.allowedPromptReadonlySessions) && run.allowedPromptReadonlySessions.includes(ep.sessionId);
+        if (!isProfileEnforced && !isUserApprovedPromptReadonly) {
           if (ephemeralOnce) {
             ephemeralSlotSet.add(pid);
+          } else if (allowPromptReadonlyOnce) {
+            const approvedSid = ep.sessionId;
+            run = await this.store.mutateRun(
+              runId,
+              (cur) => {
+                const prev = Array.isArray(cur.allowedPromptReadonlySessions) ? cur.allowedPromptReadonlySessions : [];
+                if (!prev.includes(approvedSid)) {
+                  cur.allowedPromptReadonlySessions = [...prev, approvedSid];
+                }
+                cur.logs = [
+                  ...(cur.logs || []).slice(-80),
+                  {
+                    at: new Date().toISOString(),
+                    text: `⚠️ 已按你的放行确认，本工单允许直接复用已有 AgY 对话（${ep.label} · ${approvedSid.slice(0, 8)}）执行只读阶段（由提示词严格约束只读）`,
+                  },
+                ];
+              },
+              { lockToken },
+            );
           } else {
             run = await this.store.mutateRun(
               runId,
@@ -242,8 +264,9 @@ class RunnerPreflightMixin {
                 cur.status = 'paused_for_user';
                 cur.activeExecutionId = null;
                 cur.pauseKind = 'readonly_enforcement_required';
-                cur.pauseReason = `只读阶段「${step.name}」命中了已有的可写 AgY 对话（${ep.label}），已按零例外只读门禁拦截`;
-                cur.pauseDetails = '推荐点击下方按钮改由独立只读临时会话执行（不会改动原对话绑定），或在「对话与容量」调整配置。';
+                cur.pauseReason = `只读阶段「${step.name}」命中了已有的可写 AgY 对话（${ep.label}），已先暂停等你确认`;
+                cur.pauseDetails =
+                  '推荐点击绿色按钮改由独立只读临时会话执行（严格工具级只读，不改动原对话）；如果你希望保留原对话上下文来审，也可点击下方放行按钮，由提示词严格约束只读直接执行（仅对本工单该对话生效）。';
                 cur.pauseActionSpec = buildPauseActionSpec(cur, {
                   pauseKind: 'readonly_enforcement_required',
                   curStepIdx: stepIdx,

@@ -163,7 +163,10 @@ export async function recoverInterruptedRunsInStore(store) {
             pid: att.participantId,
             convId: att.sessionId,
             ephemeral: Boolean(att.ephemeralSession),
-            readonlyProfile: att.effectiveWritePolicy === 'read-only',
+            readonlyProfile:
+              typeof att.readonlyProfileEnforced === 'boolean'
+                ? att.readonlyProfileEnforced
+                : att.effectiveWritePolicy === 'read-only',
             autoArchived: Boolean(att.autoArchived),
             preserveVisiblePrimary: Boolean(att.preserveVisiblePrimary),
           });
@@ -231,7 +234,10 @@ export async function recoverInterruptedRunsInStore(store) {
                 pid: att.participantId,
                 convId,
                 ephemeral: Boolean(att.ephemeralSession),
-                readonlyProfile: att.effectiveWritePolicy === 'read-only',
+                readonlyProfile:
+                  typeof att.readonlyProfileEnforced === 'boolean'
+                    ? att.readonlyProfileEnforced
+                    : att.effectiveWritePolicy === 'read-only',
                 autoArchived: Boolean(att.autoArchived),
                 preserveVisiblePrimary: Boolean(att.preserveVisiblePrimary),
               });

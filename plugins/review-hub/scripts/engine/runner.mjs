@@ -78,6 +78,7 @@ export class ReviewHubRunner {
       discardCorruptReviewRound = false,
       discardManifestId = '',
       useEphemeralReadonlySession = false,
+      allowPromptOnlyReadonly = false,
       useManagedNewCodexThread = false,
       skipPreReviewCheckOnce = false,
       targetParticipantId = null,
@@ -373,6 +374,7 @@ export class ReviewHubRunner {
 
       let skipCtxOnce = Boolean(forceSkipContextCheck);
       let ephemeralOnce = Boolean(useEphemeralReadonlySession);
+      let allowPromptReadonlyOnce = Boolean(allowPromptOnlyReadonly);
       let overrideOnce = Boolean(userConfirmedRecoveryOverride);
       let skipPreCheckOnce = Boolean(skipPreReviewCheckOnce);
       let discardCorruptOnce = resolvedDiscardFlag;
@@ -396,6 +398,7 @@ export class ReviewHubRunner {
           preLoopRotatedHandoffs,
           overrideOnce,
           ephemeralOnce,
+          allowPromptReadonlyOnce,
           skipCtxOnce,
           skipPreReviewCheckOnce: skipPreCheckOnce,
           forceFullReviewOnce,
@@ -415,6 +418,7 @@ export class ReviewHubRunner {
         const { activeEsc, ephemeralSlotSet, rotatedHandoffs, reviewSkipPlan, preReviewCheckMarkdown = '' } = preflight;
         overrideOnce = false;
         ephemeralOnce = false;
+        allowPromptReadonlyOnce = false;
         skipCtxOnce = false;
         forceFullReviewOnce = false;
 

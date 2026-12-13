@@ -23,7 +23,7 @@ export function buildExecuteStepPrompt({
   resultFilePath = '',
   compactInvariants = false,
 }) {
-  const isReadOnly = step.writePolicy !== 'workspace-write';
+  const isReadOnly = step.writePolicy !== 'workspace-write' || !canWriteResultFile;
   const isDesignFinalize = !isReadOnly && step.focus === 'design';
   const hasSeparatedDesigner = Boolean(String(designerLabel || '').trim());
   const lines = [];

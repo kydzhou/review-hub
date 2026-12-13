@@ -359,6 +359,12 @@ class RunnerTurnMixin {
         classifyParticipantRole(latestRun, pid, effectiveEndpoint) === 'primary_owner'));
 
     // All provider observations (attempt ledger, progress, final result) share the same session writer.
+    // AgY CLI only applies `--profile=readonly-reviewer` on `new-conversation` (`!initialSessionId`);
+    // NEVER falsely stamp `readonlyProfile: true` onto an existing writable AgY session reused via user override!
+    const effectiveReadonlyProfile =
+      ep.provider === 'agy'
+        ? Boolean(ephemeralSession || (!initialSessionId && turnOpts.useReadonlyProfile) || spawnedRec?.readonlyProfile)
+        : Boolean(ephemeralSession || turnOpts.useReadonlyProfile);
     let recordedSession = spawnedRec || null;
     const persistObservedSession = async (sessionId, { codexChannel = '', autoArchived = false, clientId = '' } = {}) => {
       if (!sessionId || (creationOrigin === 'user_existing' && sessionId === initialSessionId) ||
@@ -378,7 +384,7 @@ class RunnerTurnMixin {
             role: pid,
             label: ephemeralSession ? `${ep.label}（只读临时）` : ep.label,
             title: shortTitle,
-            readonlyProfile: ephemeralSession || Boolean(turnOpts.useReadonlyProfile),
+            readonlyProfile: effectiveReadonlyProfile,
             ephemeral: Boolean(ephemeralSession),
             codexChannel,
             autoArchived,
@@ -418,6 +424,7 @@ class RunnerTurnMixin {
       provider: ep.provider || 'agy',
       participantLabel: ep.label || pid,
       effectiveWritePolicy: turnOpts.writePolicy || 'read-only',
+      readonlyProfileEnforced: effectiveReadonlyProfile,
       deliveryState: 'not_sent',
       executionStopState: 'not_sent',
       settlementState: 'unsettled',
