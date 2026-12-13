@@ -298,6 +298,7 @@ export async function hydrateFullState({
   includePickers = false,
   workspacePath = undefined,
   forceRefreshContexts = false,
+  forceRefreshQuota = false,
   background = false,
   expectedDraftGeneration = null,
 } = {}) {
@@ -310,6 +311,7 @@ export async function hydrateFullState({
       selectionSource: state.selectionSource || 'auto',
       includePickers: Boolean(includePickers),
       forceRefreshContexts: Boolean(forceRefreshContexts),
+      ...(forceRefreshQuota ? { forceRefreshQuota: true } : {}),
     };
     if (workspacePath) args.workspacePath = workspacePath;
     const sc = await callTool('app_get_state', args);

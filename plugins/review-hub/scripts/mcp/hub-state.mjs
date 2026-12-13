@@ -34,6 +34,7 @@ import {
   projectPendingCleanupTasksForPublic,
 } from '../cleanup.mjs';
 import { resolvePreReviewCheckCommand } from '../pre-review-check.mjs';
+import { createCodexQuotaMonitor } from '../codex-quota.mjs';
 
 // =============================================================================
 // MCP Hub State, Picker Loading, Command Queue & UI HTML Reader
@@ -42,6 +43,7 @@ import { resolvePreReviewCheckCommand } from '../pre-review-check.mjs';
 
 export function createHubStateHelpers({ pluginRoot, rp, store }) {
   let cachedHtml = { path: '', mtimeMs: 0, text: '' };
+  const codexQuotaMonitor = createCodexQuotaMonitor({ runtimePaths: rp });
 
   async function readUiHtml() {
     const htmlPath = process.env.REVIEW_HUB_HTML || path.join(pluginRoot, 'ui', 'app.html');
@@ -70,7 +72,7 @@ export function createHubStateHelpers({ pluginRoot, rp, store }) {
     return null;
   }
 
-  async function getSystemStatus() {
+  async function getSystemStatus({ forceRefreshQuota = false } = {}) {
     const [hb, codexExe, soundCfg] = await Promise.all([
       readJsonSafe(rp.heartbeatPath, null),
       resolveCodexExe(rp),
@@ -89,7 +91,12 @@ export function createHubStateHelpers({ pluginRoot, rp, store }) {
         if (!supAlive.alive) sidecarOnline = false;
       }
     }
-    const resolvedProjectId = await resolveDefaultProjectId(rp);
+    const [resolvedProjectId, codexQuota] = await Promise.all([
+      resolveDefaultProjectId(rp),
+      codexExe
+        ? codexQuotaMonitor.getQuota({ codexExe, forceRefresh: Boolean(forceRefreshQuota) }).catch(() => null)
+        : Promise.resolve(null),
+    ]);
     return {
       sidecarOnline,
       sidecarPid: sidecarOnline ? hb.pid : null,
@@ -97,6 +104,7 @@ export function createHubStateHelpers({ pluginRoot, rp, store }) {
       sidecarUpdatedAt: hb?.updatedAt || null,
       codexAvailable: Boolean(codexExe),
       codexExe: codexExe || '',
+      codexQuota: codexQuota || null,
       soundNotifyEnabled: Boolean(soundCfg.enabled),
       soundNotifyFile: soundCfg.soundFile || '',
       sidecarEnableSnippet: JSON.stringify(
@@ -321,6 +329,7 @@ export function createHubStateHelpers({ pluginRoot, rp, store }) {
     workspacePath = '',
     liveCursor = null,
     forceRefreshContexts = false,
+    forceRefreshQuota = false,
     summaryOnly = false,
     currentConversationId = null,
   } = {}) {
@@ -337,7 +346,7 @@ export function createHubStateHelpers({ pluginRoot, rp, store }) {
     // Match `store.createRun` workspace priority: explicit input -> verified host workspace -> default workspace (R2-5)!
     const targetWs = normalizeWorkspacePath(workspacePath || currentHostWorkspace || resolvedDefaultWs || '');
     const [system, rawRunSummaries, rawPendingCleanupTasks, pickers] = await Promise.all([
-      getSystemStatus(),
+      getSystemStatus({ forceRefreshQuota: Boolean(forceRefreshQuota) }),
       store.listRunSummaries(),
       listPendingCleanupTasks(rp),
       includePickers

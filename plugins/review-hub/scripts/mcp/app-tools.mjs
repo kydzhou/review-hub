@@ -50,6 +50,7 @@ export function registerAppOnlyTools(
         includePickers: z.boolean().optional(),
         workspacePath: z.string().optional(),
         forceRefreshContexts: z.boolean().optional(),
+        forceRefreshQuota: z.boolean().optional(),
         liveCursor: z
           .object({
             executionId: z.string().optional(),
@@ -73,6 +74,7 @@ export function registerAppOnlyTools(
         workspacePath: args?.workspacePath || '',
         liveCursor: args?.liveCursor || null,
         forceRefreshContexts: Boolean(args?.forceRefreshContexts),
+        forceRefreshQuota: Boolean(args?.forceRefreshQuota),
         currentConversationId: getHostConvId(extra),
       });
       return { content: [{ type: 'text', text: 'OK' }], structuredContent: state };

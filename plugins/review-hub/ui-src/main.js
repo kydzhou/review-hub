@@ -1,4 +1,9 @@
-import { detectSidePaneSurface, resolveRunListLayout, acceptHubState } from './ui-logic.mjs';
+import {
+  detectSidePaneSurface,
+  resolveRunListLayout,
+  acceptHubState,
+  formatCodexQuotaView,
+} from './ui-logic.mjs';
 import {
   app,
   state,
@@ -45,6 +50,10 @@ function render() {
   }
 
   const sys = state.hub.system || {};
+  const codexQuotaView = formatCodexQuotaView(sys.codexQuota, {
+    codexAvailable: Boolean(sys.codexAvailable),
+    refreshing: Boolean(state.quotaRefreshing),
+  });
   const runs = state.hub.runs || [];
   const selectedFull = getSelectedRun();
   const selectedSummary = getSelectedSummary();
@@ -69,6 +78,19 @@ function render() {
             <span class="dot ${sys.sidecarOnline ? 'ok' : 'warn'}"></span>
             ${sys.sidecarOnline ? '后台就绪' : '后台未启用'}
           </button>
+          ${
+            codexQuotaView.visible
+              ? `<button
+                   class="btn btn-sm"
+                   id="codexQuotaBtn"
+                   title="${esc(codexQuotaView.tooltip)}"
+                   ${state.quotaRefreshing ? 'disabled' : ''}
+                 >
+                   <span class="dot ${esc(codexQuotaView.dotCls)}"></span>
+                   ${esc(codexQuotaView.pillText)}
+                 </button>`
+              : ''
+          }
         </div>
 
         <div class="bar-group">
@@ -134,10 +156,15 @@ function render() {
                <div style="font-size:12px;">
                  ${
                    sys.sidecarOnline
-                     ? `后台编排器在线（PID ${esc(sys.sidecarPid || '—')}） · Codex 通道：${sys.codexAvailable ? '已就绪' : '未安装（可正常使用纯 Antigravity 模式）'}`
+                     ? `后台编排器在线（PID ${esc(sys.sidecarPid || '—')}） · Codex 通道：${sys.codexAvailable ? '已就绪（无需开启桌面端）' : '未安装（可正常使用纯 Antigravity 模式）'}`
                      : '在 ~/.gemini/config/config.json 的 sidecars 字段中开启一次即可：'
                  }
                </div>
+               ${
+                 codexQuotaView.visible && codexQuotaView.detailLine
+                   ? `<div style="font-size:12px;color:var(--rh-text-2);">${esc(codexQuotaView.detailLine)}</div>`
+                   : ''
+               }
                ${!sys.sidecarOnline ? `<pre class="code-snip">${esc(sys.sidecarEnableSnippet || '')}</pre>` : ''}
              </div>`
           : ''

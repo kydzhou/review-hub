@@ -64,6 +64,7 @@ export function buildInitialUiState() {
     settingsDraft: null,
     workspaceFixDraft: '',
     busy: false,
+    quotaRefreshing: false,
     toast: null,
     draft: null,
     draftExpandedStepIdx: null,
@@ -245,7 +246,14 @@ export function acceptHubState(
   const prevRunsSig = (state.hub?.runs || [])
     .map((r) => `${r.id}:${r.version || 1}:${r.status || ''}:${r.title || ''}:${r.currentStepIndex ?? ''}`)
     .join('|');
-  const prevSysSig = `${Boolean(state.hub?.system?.sidecarOnline)}:${Boolean(state.hub?.system?.codexAvailable)}:${Boolean(state.hub?.system?.sidecarHasLsEnv)}`;
+  const buildSysSig = (sys) => {
+    const q = sys?.codexQuota;
+    const qSig = q
+      ? `${Boolean(q.available)}:${q.source || ''}:${Boolean(q.stale)}:${Boolean(q.refreshing)}:${q.primary?.usedPercent ?? ''}:${q.primary?.resetsAtMs ?? ''}:${q.secondary?.usedPercent ?? ''}:${q.secondary?.resetsAtMs ?? ''}:${q.credits?.balance || ''}:${q.health || ''}`
+      : '';
+    return `${Boolean(sys?.sidecarOnline)}:${Boolean(sys?.codexAvailable)}:${Boolean(sys?.sidecarHasLsEnv)}:${qSig}`;
+  };
+  const prevSysSig = buildSysSig(state.hub?.system);
   const prevCleanupSig = (state.pendingCleanupTasks || [])
     .map((t) => `${t.taskId}:${t.status}:${t.totalCount ?? ''}:${Boolean(t.readError)}`)
     .join('|');
@@ -367,7 +375,7 @@ export function acceptHubState(
   const nextRunsSig = runs
     .map((r) => `${r.id}:${r.version || 1}:${r.status || ''}:${r.title || ''}:${r.currentStepIndex ?? ''}`)
     .join('|');
-  const nextSysSig = `${Boolean(state.hub?.system?.sidecarOnline)}:${Boolean(state.hub?.system?.codexAvailable)}:${Boolean(state.hub?.system?.sidecarHasLsEnv)}`;
+  const nextSysSig = buildSysSig(state.hub?.system);
   const nextCleanupSig = (state.pendingCleanupTasks || [])
     .map((t) => `${t.taskId}:${t.status}:${t.totalCount ?? ''}:${Boolean(t.readError)}`)
     .join('|');

@@ -407,3 +407,174 @@ export function resolveRunListLayout({
     canPinSidebar: true,
   };
 }
+
+function formatQuotaWindowLabel(mins) {
+  const m = Number(mins) || 0;
+  if (m <= 0) return '当前周期';
+  if (m === 300) return '5小时周期';
+  if (m === 1440) return '24小时周期';
+  if (m === 10080) return '7天周期';
+  if (m >= 1440 && m % 1440 === 0) return `${m / 1440}天周期`;
+  if (m >= 60 && m % 60 === 0) return `${m / 60}小时周期`;
+  return `${m}分钟周期`;
+}
+
+function formatQuotaResetCountdown(resetsAtMs, nowMs) {
+  const ts = Number(resetsAtMs) || 0;
+  if (ts <= 0) return { short: '', detail: '', clockText: '' };
+  const diffMs = ts - nowMs;
+  let clockText = '';
+  try {
+    const dt = new Date(ts);
+    if (!Number.isNaN(dt.getTime())) {
+      const mm = String(dt.getMonth() + 1).padStart(2, '0');
+      const dd = String(dt.getDate()).padStart(2, '0');
+      const hh = String(dt.getHours()).padStart(2, '0');
+      const mi = String(dt.getMinutes()).padStart(2, '0');
+      clockText = `${mm}/${dd} ${hh}:${mi}`;
+    }
+  } catch {
+    clockText = '';
+  }
+  if (diffMs <= 0) {
+    return { short: '即将重置', detail: '即将重置', clockText };
+  }
+  const d = Math.floor(diffMs / 86_400_000);
+  const h = Math.floor((diffMs % 86_400_000) / 3_600_000);
+  const min = Math.floor((diffMs % 3_600_000) / 60_000);
+  if (d > 0) {
+    return {
+      short: h > 0 ? `${d}天${h}时` : `${d}天`,
+      detail: `${d}天${h}小时${min}分`,
+      clockText,
+    };
+  }
+  if (h > 0) {
+    return {
+      short: min > 0 ? `${h}时${min}分` : `${h}时`,
+      detail: `${h}小时${min}分`,
+      clockText,
+    };
+  }
+  const safeMin = Math.max(1, min);
+  return {
+    short: `${safeMin}分`,
+    detail: `${safeMin}分钟`,
+    clockText,
+  };
+}
+
+function fmtQuotaPct(val) {
+  const n = Number(val) || 0;
+  return Number.isInteger(n) ? `${n}%` : `${n.toFixed(1)}%`;
+}
+
+/**
+ * Pure browser-safe projection for the topbar Codex quota pill, hover tooltip,
+ * and sidecar detail summary line.
+ */
+export function formatCodexQuotaView(
+  quota,
+  { codexAvailable = false, nowMs = Date.now(), refreshing = false } = {},
+) {
+  if (!quota || !quota.available) {
+    if (!codexAvailable) return { visible: false };
+    const isSyncing = Boolean(refreshing || quota?.refreshing);
+    const errText = String(quota?.error || '').trim();
+    return {
+      visible: true,
+      available: false,
+      health: errText ? 'warning' : 'healthy',
+      dotCls: isSyncing ? 'pulse' : errText ? 'warn' : '',
+      pillText: isSyncing ? 'Codex 额度刷新中...' : 'Codex 额度',
+      tooltip: errText
+        ? `暂未拿到最新 Codex 额度（${errText}）\n点击重试刷新`
+        : '点击查询当前 Codex 实时已用百分比与重置倒计时（无需打开桌面程序）',
+      detailLine: errText ? `Codex 额度：暂不可用（${errText}）` : 'Codex 额度：点击顶栏胶囊即可拉取实时额度',
+      toastText: errText ? `获取 Codex 额度失败：${errText}` : '暂未获取到 Codex 额度数据，请确认本机 Codex 已登录',
+    };
+  }
+
+  const windows = [quota.primary, quota.secondary].filter(Boolean);
+  if (windows.length === 0) return { visible: false };
+
+  // Display the highest-utilization window on the compact pill so an almost-full short window is never hidden!
+  const headlineWin =
+    windows.length > 1 && (windows[1].usedPercent ?? 0) > (windows[0].usedPercent ?? 0) ? windows[1] : windows[0];
+  const headCd = formatQuotaResetCountdown(headlineWin.resetsAtMs, nowMs);
+  const isSyncing = Boolean(refreshing || quota.refreshing);
+  const dotCls = isSyncing
+    ? 'pulse'
+    : quota.health === 'critical'
+      ? 'crit'
+      : quota.health === 'warning'
+        ? 'warn'
+        : 'ok';
+
+  const pillPct = fmtQuotaPct(headlineWin.usedPercent);
+  const pillText = isSyncing
+    ? `Codex ${pillPct} 刷新中...`
+    : `Codex ${pillPct}${headCd.short ? ` · ${headCd.short}重置` : ''}`;
+
+  const planTag = quota.planType ? quota.planType.toUpperCase() : 'Codex';
+  const sourceTag =
+    quota.source === 'app-server'
+      ? quota.stale
+        ? '缓存快照'
+        : '实时同步'
+      : '最近会话快照';
+
+  const winLines = windows.map((w) => {
+    const label = formatQuotaWindowLabel(w.windowDurationMins);
+    const cd = formatQuotaResetCountdown(w.resetsAtMs, nowMs);
+    const resetPart = cd.clockText
+      ? ` ｜ 重置：${cd.clockText}${cd.detail && cd.detail !== '即将重置' ? `（还剩 ${cd.detail}）` : '（即将重置）'}`
+      : cd.detail
+        ? ` ｜ ${cd.detail}`
+        : '';
+    return `${label}：已用 ${fmtQuotaPct(w.usedPercent)}（剩余 ${fmtQuotaPct(w.remainingPercent)}）${resetPart}`;
+  });
+
+  const extraLines = [];
+  if (quota.credits?.balance) {
+    extraLines.push(`额外积分余额：${quota.credits.balance}`);
+  } else if (quota.credits?.unlimited) {
+    extraLines.push('额外积分：无限额度');
+  }
+  if (quota.spendControlReached || quota.ordinaryUsageAllowed === false) {
+    extraLines.push('⚠️ 当前已触达额度上限，等待重置或使用额外积分');
+  }
+  if (quota.error) {
+    extraLines.push(`上次刷新提示：${quota.error}`);
+  }
+
+  const tooltip = [
+    `Codex 额度（${planTag} · ${sourceTag}，无需打开桌面端）`,
+    ...winLines,
+    ...extraLines,
+    '点击立即刷新最新额度',
+  ].join('\n');
+
+  const detailLine = [
+    `Codex 额度（${planTag} · ${sourceTag}）：${winLines.join('；')}`,
+    quota.credits?.balance ? `额外积分 ${quota.credits.balance}` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  const headLabel = formatQuotaWindowLabel(headlineWin.windowDurationMins);
+  const toastText = `已刷新 Codex 额度：${headLabel}已用 ${pillPct}（剩余 ${fmtQuotaPct(headlineWin.remainingPercent)}）${
+    headCd.detail ? (headCd.detail === '即将重置' ? '，即将重置' : `，${headCd.detail}后重置`) : ''
+  }`;
+
+  return {
+    visible: true,
+    available: true,
+    health: quota.health || 'healthy',
+    dotCls,
+    pillText,
+    tooltip,
+    detailLine,
+    toastText,
+  };
+}

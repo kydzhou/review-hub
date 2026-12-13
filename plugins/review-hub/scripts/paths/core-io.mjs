@@ -133,6 +133,7 @@ export function createRuntimePaths(overrides = {}) {
         : DEFAULT_PROJECT_ID;
 
   return {
+    isIsolated,
     defaultWorkspace,
     defaultProjectId,
     stateDir,

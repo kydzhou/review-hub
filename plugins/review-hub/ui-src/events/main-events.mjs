@@ -6,6 +6,7 @@ import {
   bindPendingDecisionCommand,
   acceptHubState,
   makeNewStepClient,
+  formatCodexQuotaView,
 } from '../ui-logic.mjs';
 import {
   state,
@@ -34,8 +35,29 @@ export function bindTopbarAndSwitcherEvents(byId, run) {
     void hydrateFullState({
       includePickers: true,
       forceRefreshContexts: true,
+      forceRefreshQuota: true,
       ...(activeModalWs ? { workspacePath: activeModalWs } : {}),
     });
+  });
+  byId('codexQuotaBtn')?.addEventListener('click', async () => {
+    if (state.quotaRefreshing) return;
+    state.quotaRefreshing = true;
+    render();
+    try {
+      await hydrateFullState({
+        includePickers: false,
+        forceRefreshQuota: true,
+      });
+      const qView = formatCodexQuotaView(state.hub?.system?.codexQuota, {
+        codexAvailable: Boolean(state.hub?.system?.codexAvailable),
+      });
+      if (qView?.toastText) {
+        showToast(qView.toastText, !qView.available);
+      }
+    } finally {
+      state.quotaRefreshing = false;
+      render();
+    }
   });
   byId('toggleSoundNotifyBtn')?.addEventListener('click', async () => {
     const nextEnabled = !Boolean(state.hub?.system?.soundNotifyEnabled);
