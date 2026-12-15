@@ -130,6 +130,32 @@ export function bindCleanupModalEvents(byId, run) {
     });
   });
 
+  document.querySelectorAll('[data-dismiss-cleanup-task]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const taskId = btn.getAttribute('data-dismiss-cleanup-task');
+      const reqSeq = bumpUserActionSeq(state);
+      state.busy = true;
+      render();
+      try {
+        const res = await callTool('app_cleanup_dismiss_task', { taskId });
+        if (res?.hub) acceptHubState(state, res.hub, { source: 'manual', requestSeq: reqSeq });
+        const preview = await callTool('app_cleanup_preview', {});
+        state.cleanupPreview = preview;
+        state.cleanupForm = initCleanupForm(preview);
+        if (res?.result?.busy || res?.result?.dismissed === false) {
+          showToast(res.result.warnings?.[0] || '该清理任务当前无法放弃，请稍后重试', true);
+        } else {
+          showToast('已放弃该清理任务（原对话已保留）');
+        }
+      } catch (err) {
+        showToast(err?.message || '放弃清理任务失败', true);
+      } finally {
+        state.busy = false;
+        render();
+      }
+    });
+  });
+
   const f = state.cleanupForm;
   const prev = state.cleanupPreview;
   if (f && prev) {

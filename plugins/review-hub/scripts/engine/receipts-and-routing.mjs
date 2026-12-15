@@ -56,6 +56,9 @@ export {
 export {
   projectRunSummariesForHost,
   resolveDefaultRunIdForConversation,
+  selectInspectConversations,
+  serializeRunSummaryForInspect,
+  buildInspectPayload,
   serializeRunForModel,
   formatRunOutline,
   getVerifiedRunHandoffMaterial,

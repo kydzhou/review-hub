@@ -76,19 +76,44 @@ test('evaluateDirectChatEligibility enforces blind-review isolation, running gua
   assert.equal(eR1.isReadonlyLocked, true);
   assert.equal(eR1.canToggleWrite, false);
 
-  // Active parallel_review -> blind reviewer is completely blocked from BOTH read & send!
+  // Active parallel_review -> blind reviewer is completely blocked from BOTH read & free-text send,
+  // while AgY reviewer exposes blind-safe fixed-phrase wake!
   const runningBlind = { ...baseRun, status: 'running', currentStepIndex: 0 };
   const eBlind = evaluateDirectChatEligibility(runningBlind, 'R1');
   assert.equal(eBlind.canRead, false);
   assert.equal(eBlind.canSend, false);
+  assert.equal(eBlind.canBlindSafeWake, true);
   assert.match(eBlind.readReason, /并行盲审/);
 
-  // Active non-blind step -> can read D/A, cannot send while running!
+  // Active non-blind Codex step -> can read A, cannot send mid-stream while running!
   const runningImpl = { ...baseRun, status: 'running', currentStepIndex: 1 };
   const eRunningA = evaluateDirectChatEligibility(runningImpl, 'A', { mode: 'send' });
   assert.equal(eRunningA.canRead, true);
   assert.equal(eRunningA.canSend, false);
+  assert.equal(eRunningA.liveNudgeMode, false);
   assert.match(eRunningA.sendReason, /运行中/);
+
+  // Inactive AgY slot D while A is running -> can read D, cannot send mid-run!
+  const eInactiveD = evaluateDirectChatEligibility(runningImpl, 'D', { mode: 'send' });
+  assert.equal(eInactiveD.canRead, true);
+  assert.equal(eInactiveD.canSend, false);
+  assert.equal(eInactiveD.liveNudgeMode, false);
+
+  // Active non-blind AgY step -> allows live wake-up / nudge directly without stopping run!
+  const runningAgyD = {
+    ...baseRun,
+    status: 'running',
+    currentStepIndex: 1,
+    steps: [
+      baseRun.steps[0],
+      normalizeStep({ id: 'impl_d', name: '设计定稿', kind: 'execute', participants: ['D'], writePolicy: 'workspace-write' }),
+    ],
+  };
+  const eRunningD = evaluateDirectChatEligibility(runningAgyD, 'D', { mode: 'send' });
+  assert.equal(eRunningD.canRead, true);
+  assert.equal(eRunningD.canSend, true);
+  assert.equal(eRunningD.liveNudgeMode, true);
+  assert.equal(eRunningD.canToggleWrite, false);
 });
 
 test('readParticipantChatHistory parses AgY and Codex transcripts cleanly and strips bootstrap boilerplate', async () => {

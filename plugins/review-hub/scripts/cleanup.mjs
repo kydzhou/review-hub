@@ -23,4 +23,5 @@ export {
 
 export {
   retryCleanupTask,
+  dismissCleanupTask,
 } from './cleanup/retry-executor.mjs';

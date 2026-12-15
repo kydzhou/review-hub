@@ -188,6 +188,78 @@ export function buildAgyAutoRetryPrompt(
   return `${tag}[双评审总控台自动续跑 ${num}/${max}] 检测到上一轮因瞬时错误意外中断（只读任务，安全续跑）。请不要重头重复已读内容，直接接着刚才进度完成任务包（${safePath}），并按要求${tail}`;
 }
 
+export const DIRECT_CHAT_USER_MARKER = '<!-- RH-DIRECT-CHAT-USER-MSG -->';
+
+export const DEFAULT_LIVE_WAKE_MESSAGE =
+  '检测到后台任务可能已卡住或长时间未自动唤醒。请先用 manage_task(action="list" / "status") 检查当前后台任务状态：若仍在正常推进请继续等待；若已完成但漏发通知，或明显卡死无输出，请读取结果或 kill 清理后，直接接着当前进度完成本阶段并按原要求交回执（严禁重复改码）。';
+
+/**
+ * Automatic check-in prompt sent when an AgY turn has pending background tasks with zero
+ * new transcript steps for >= 10 minutes (bounded max 2 nudges/turn, managed sub-nonce).
+ */
+export function buildAgyBgTaskCheckinPrompt(
+  promptFilePath,
+  {
+    checkinNum = 1,
+    maxCheckins = 2,
+    pendingTaskIds = [],
+    waitMinutes = 10,
+    expectStructuredJson = true,
+    useResultFile = false,
+    isReadonly = false,
+    checkinNonce = '',
+  } = {},
+) {
+  const safePath = String(promptFilePath || '').replace(/\\/g, '/');
+  const tag = checkinNonce ? `[RH-ATTEMPT:${checkinNonce}] ` : '';
+  const taskHint =
+    Array.isArray(pendingTaskIds) && pendingTaskIds.length > 0
+      ? `（待收尾任务：${pendingTaskIds.slice(0, 4).join(', ')}）`
+      : '';
+  const tail = useResultFile
+    ? '将最终机器回执写入指定 JSON 文件，聊天框仅用大白话简要汇报。'
+    : expectStructuredJson
+      ? '在最终回复末尾附上 review-hub-json 结构化块。'
+      : '给出最终回复。';
+  const guard = isReadonly
+    ? '【严格只读：严禁修改工作区文件或重复已读步骤】'
+    : '【严禁重复执行已完成的改码或重复启动相同任务】';
+  return `${tag}[双评审总控台后台任务巡检 ${checkinNum}/${maxCheckins}] 你发起的后台任务已超过 ${waitMinutes} 分钟未见新进展${taskHint}。${guard} 请先调用 manage_task(action="list" / "status") 核查后台任务真实状态：若仍在正常编译/测试请继续等待；若已结束但漏发完成通知，或明显卡死无输出，请读取结果或 kill 清理后直接接着当前进度完成任务包（${safePath}），并按要求${tail}`;
+}
+
+/**
+ * Managed in-flight user wake-up / nudge prompt for an active AgY turn.
+ * Embeds `[RH-ATTEMPT:<nudgeNonce>]` so `matchAgyAttemptReply` never falsely trips `agy_external_interjection`,
+ * and supports `isBlindSafeWake: true` (fixed neutral prompt with zero user free-text during active blind review).
+ */
+export function buildAgyLiveNudgePrompt({
+  promptFilePath = '',
+  userMessage = '',
+  expectStructuredJson = true,
+  useResultFile = false,
+  isReadonly = false,
+  isBlindSafeWake = false,
+  nudgeNonce = '',
+} = {}) {
+  const safePath = String(promptFilePath || '').replace(/\\/g, '/');
+  const tag = nudgeNonce ? `[RH-ATTEMPT:${nudgeNonce}] ` : '';
+  const tail = useResultFile
+    ? '将最终机器回执写入指定 JSON 文件，聊天框仅用大白话汇报。'
+    : expectStructuredJson
+      ? '在最终回复末尾附上 review-hub-json 结构化块。'
+      : '给出最终回复。';
+
+  if (isBlindSafeWake) {
+    return `${tag}[双评审总控台盲审安全唤醒] 用户提醒你检查当前可能卡住或未唤醒的只读后台任务。请严格保持只读且严禁修改工作区文件：先用 manage_task(action="list" / "status") 核查后台任务，若卡死则 kill 清理后直接接着原评审任务包（${safePath}）完成独立评审并按要求${tail}`;
+  }
+
+  const cleanMsg = String(userMessage || '').trim() || DEFAULT_LIVE_WAKE_MESSAGE;
+  const guard = isReadonly
+    ? '（当前回合严格只读，严禁修改任何工作区文件；处理完后仍须按原任务包要求完成本阶段并'
+    : '（严禁重复执行已完成改码；请先响应用户指示并检查可能卡住的后台任务，处理完后仍须接着原任务包完成本阶段并';
+  return `${tag}[总控台运行中唤醒] ${guard}${tail}）\n${DIRECT_CHAT_USER_MARKER}\n${cleanMsg}`;
+}
+
 /**
  * Single-entry normalizer for optional non-blocking `design_ideas` (0~4 concise plain-text ideas).
  * Accepts plain strings or lightweight `{ title, idea/suggestion/detail/description/rationale }` objects

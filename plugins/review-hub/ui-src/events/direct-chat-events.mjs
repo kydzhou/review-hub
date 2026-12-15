@@ -132,34 +132,60 @@ export async function openParticipantDirectChat(run, pid) {
   await refreshDirectChat({ silent: false, scrollToBottom: true });
 }
 
-async function sendDirectChatMessage() {
+const QUICK_LIVE_WAKE_TEXT =
+  '检测到后台任务可能已卡住或长时间未自动唤醒。请先用 manage_task(action="list" / "status") 检查后台任务真实状态：若仍在正常推进请继续等待；若已完成漏通知或明显卡死无输出，请读取结果或 kill 清理后直接接着当前进度完成本阶段并按原要求交回执（严禁重复改码）。';
+
+async function sendDirectChatMessage({ overrideText = '', blindSafeWake = false } = {}) {
   const dc = state.directChat;
   if (!dc || dc.sending) return;
-  const text = String(dc.inputDraft || '').trim();
-  if (!text) {
+  const text = blindSafeWake ? '' : String(overrideText || dc.inputDraft || '').trim();
+  if (!blindSafeWake && !text) {
     showToast('请先输入想对他说的话', true);
     return;
   }
   const targetRunId = dc.runId;
   const targetPid = dc.pid;
-  const allowWrite = Boolean(dc.allowWrite && dc.eligibility?.canToggleWrite);
+  const allowWrite = Boolean(!blindSafeWake && dc.allowWrite && dc.eligibility?.canToggleWrite);
+  const prevDraft = dc.inputDraft || '';
 
   dc.sending = true;
   dc.error = '';
-  dc.optimisticUserMsg = text;
-  dc.sentAtIso = new Date().toISOString();
-  dc.inputDraft = '';
-  dc.scrollToBottom = true;
+  if (!blindSafeWake) {
+    dc.optimisticUserMsg = text;
+    dc.sentAtIso = new Date().toISOString();
+    if (!overrideText) dc.inputDraft = '';
+    dc.scrollToBottom = true;
+  }
   render();
 
   try {
     const res = await callTool('app_send_participant_chat', {
       runId: targetRunId,
       participantId: targetPid,
-      message: text,
-      allowWrite,
+      ...(blindSafeWake ? { blindSafeWake: true } : { message: text, allowWrite }),
     });
     if (!state.directChat || state.directChat.runId !== targetRunId || state.directChat.pid !== targetPid) {
+      return;
+    }
+    if (res?.liveNudge) {
+      state.directChat.sending = false;
+      state.directChat.pendingCmdId = '';
+      state.directChat.optimisticUserMsg = '';
+      state.directChat.eligibility = res?.eligibility || state.directChat.eligibility;
+      render();
+      showToast(
+        blindSafeWake
+          ? '🔔 已发送盲审安全唤醒提醒，原流水线将继续等待交卷'
+          : '🔔 已唤醒运行中的对话，原流水线将继续自动接收回执',
+      );
+      void hydrateFullState({ includePickers: false, background: true });
+      if (!blindSafeWake) {
+        setTimeout(() => {
+          if (state.directChat?.runId === targetRunId && state.directChat?.pid === targetPid) {
+            void refreshDirectChat({ silent: true, scrollToBottom: true });
+          }
+        }, 1200);
+      }
       return;
     }
     state.directChat.pendingCmdId = res?.cmdId || '';
@@ -172,7 +198,7 @@ async function sendDirectChatMessage() {
     }
     state.directChat.sending = false;
     state.directChat.pendingCmdId = '';
-    state.directChat.inputDraft = text;
+    if (!blindSafeWake && !overrideText) state.directChat.inputDraft = prevDraft;
     state.directChat.optimisticUserMsg = '';
     state.directChat.error = err?.message || '发送消息失败';
     showToast(state.directChat.error, true);
@@ -200,5 +226,11 @@ export function bindDirectChatEvents(byId) {
   });
   byId('sendDirectChatBtn')?.addEventListener('click', () => {
     void sendDirectChatMessage();
+  });
+  byId('quickWakeDirectChatBtn')?.addEventListener('click', () => {
+    void sendDirectChatMessage({ overrideText: QUICK_LIVE_WAKE_TEXT });
+  });
+  byId('blindSafeWakeBtn')?.addEventListener('click', () => {
+    void sendDirectChatMessage({ blindSafeWake: true });
   });
 }

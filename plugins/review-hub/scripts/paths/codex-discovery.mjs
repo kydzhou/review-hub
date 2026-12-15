@@ -262,6 +262,8 @@ export async function listCodexSessions(limit = 60, runtimePaths = DEFAULT_RUNTI
         const updatedMs = obj.updated_at ? Date.parse(obj.updated_at) || 0 : 0;
         const prev = map.get(obj.id);
         if (!prev || updatedMs >= prev.updatedMs) {
+          const inlineCwd = obj.cwd ? normalizeWorkspacePath(obj.cwd) : '';
+          const inlineSource = obj.source || '';
           map.set(obj.id, {
             provider: 'codex',
             id: obj.id,
@@ -269,8 +271,9 @@ export async function listCodexSessions(limit = 60, runtimePaths = DEFAULT_RUNTI
             title: obj.thread_name || `Codex (${obj.id.slice(0, 8)})`,
             updatedAt: obj.updated_at || '',
             updatedMs,
-            cwd: obj.cwd ? normalizeWorkspacePath(obj.cwd) : '',
-            source: obj.source || '',
+            cwd: inlineCwd,
+            source: inlineSource,
+            _hasInlineMeta: Boolean(inlineCwd && inlineSource),
           });
         }
       } catch {
@@ -285,28 +288,39 @@ export async function listCodexSessions(limit = 60, runtimePaths = DEFAULT_RUNTI
   const visible = [];
   const maxCount = Math.max(0, Math.floor(Number(limit) || 0));
   const batchSize = Math.max(60, maxCount);
+  const archivedDir = path.join(rp.codexHomeDir, 'archived_sessions');
   for (let offset = 0; offset < sorted.length && visible.length < maxCount; offset += batchSize) {
     const batch = sorted.slice(offset, offset + batchSize);
-    const missing = batch.filter((s) => s.source !== 'exec' && (!s.cwd || !s.source));
-    if (missing.length > 0) {
-      const files = await findCodexSessionFiles(missing.map((s) => s.id), rp.codexSessionsDir);
-      const stillMissing = missing.filter((s) => !files.has(s.id)).map((s) => s.id);
-      // Archived exec rollouts may still have an index entry without its source.
-      if (stillMissing.length > 0) {
-        const archived = await findCodexSessionFiles(stillMissing, path.join(rp.codexHomeDir, 'archived_sessions'));
-        for (const [id, file] of archived) files.set(id, file);
-      }
-      await Promise.all(missing.map(async (s) => {
-        const fp = files.get(s.id);
-        if (!fp) return;
-        const meta = await readCodexRolloutMeta(fp).catch(() => ({ cwd: '', source: '' }));
-        if (!s.cwd && meta.cwd) s.cwd = meta.cwd;
-        if (!s.source && meta.source) s.source = meta.source;
-      }));
+    const candidates = batch.filter((s) => s.source !== 'exec');
+    const activeFiles =
+      candidates.length > 0
+        ? await findCodexSessionFiles(candidates.map((s) => s.id), rp.codexSessionsDir)
+        : new Map();
+    const notActiveIds = candidates.filter((s) => !activeFiles.has(s.id)).map((s) => s.id);
+    const archivedFiles =
+      notActiveIds.length > 0 ? await findCodexSessionFiles(notActiveIds, archivedDir) : new Map();
+
+    const needMeta = candidates.filter((s) => activeFiles.has(s.id) && (!s.cwd || !s.source));
+    if (needMeta.length > 0) {
+      await Promise.all(
+        needMeta.map(async (s) => {
+          const fp = activeFiles.get(s.id);
+          if (!fp) return;
+          const meta = await readCodexRolloutMeta(fp).catch(() => ({ cwd: '', source: '' }));
+          if (!s.cwd && meta.cwd) s.cwd = meta.cwd;
+          if (!s.source && meta.source) s.source = meta.source;
+        }),
+      );
     }
+
     for (const s of batch) {
+      // Exclude background exec threads, archived rollouts (any source), and deleted ghost index rows
+      // whose rollout file no longer exists in active `sessions/`!
       if (s.source === 'exec') continue;
-      visible.push(s);
+      if (archivedFiles.has(s.id)) continue;
+      if (!activeFiles.has(s.id) && !s._hasInlineMeta) continue;
+      const { _hasInlineMeta, ...clean } = s;
+      visible.push(clean);
       if (visible.length >= maxCount) break;
     }
   }

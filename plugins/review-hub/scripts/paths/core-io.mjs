@@ -172,6 +172,9 @@ export const DEFAULT_RUNTIME_PATHS = createRuntimePaths();
 
 export function resolveRuntimePaths(rp) {
   if (!rp) return DEFAULT_RUNTIME_PATHS;
+  if (rp.runtimePaths && typeof rp.runtimePaths === 'object') {
+    return resolveRuntimePaths(rp.runtimePaths);
+  }
   if (rp.runsDir && rp.locksDir && rp.agyBrainDir && rp.codexSessionsDir) return rp;
   return createRuntimePaths(rp);
 }

@@ -332,3 +332,77 @@ export async function retryCleanupTask({
     await releaseAtomicLock(taskLockPath, taskLock.lockToken).catch(() => {});
   }
 }
+
+/**
+ * Dismisses a pending cleanup task record WITHOUT deleting or archiving any remaining AgY/Codex conversations.
+ * Shares the exact same `SAFE_CLEANUP_TASK_ID_RE`, per-task exclusive lock (`cleanup-task-<id>.lock`),
+ * decoy-JSON guard, and atomic completed-then-unlink journal contract as `retryCleanupTask`.
+ */
+export async function dismissCleanupTask({
+  taskId,
+  store = null,
+  runtimePaths = null,
+}) {
+  const rp = resolveRuntimePaths(runtimePaths || store?.runtimePaths || DEFAULT_RUNTIME_PATHS);
+  const { cleanId, filePath: taskPath } = resolveSafeChildJsonPath(rp.cleanupTasksDir, taskId, {
+    label: 'taskId',
+    pattern: SAFE_CLEANUP_TASK_ID_RE,
+  });
+
+  const taskLockPath = path.join(rp.locksDir, `cleanup-task-${cleanId}.lock`);
+  let taskLock = await acquireAtomicLock(taskLockPath, {
+    owner: 'dismiss_cleanup_task',
+    taskId: cleanId,
+    state: 'in_progress',
+  });
+  if (!taskLock.ok && taskLock.code === 'LOCKED') {
+    taskLock = await takeoverDeadLock(taskLockPath, {
+      owner: 'dismiss_cleanup_task',
+      taskId: cleanId,
+      state: 'in_progress',
+    });
+  }
+  if (!taskLock.ok) {
+    const curTask = await readJsonSafe(taskPath, null);
+    return {
+      taskId: cleanId,
+      status: 'in_progress',
+      busy: true,
+      dismissed: false,
+      remaining: Array.isArray(curTask?.items) ? curTask.items.length : 0,
+      warnings: ['该清理任务当前正在执行中，请等待本次完成后再放弃'],
+    };
+  }
+
+  const warnings = [];
+  try {
+    const readRes = await readCleanupTaskFile(taskPath);
+    if (readRes.state === 'missing') {
+      return { taskId: cleanId, status: 'dismissed', dismissed: true, preservedCount: 0, warnings };
+    }
+    if (readRes.state === 'read_error') {
+      try {
+        await fs.unlink(taskPath);
+      } catch (err) {
+        if (err?.code !== 'ENOENT') {
+          return {
+            taskId: cleanId,
+            status: 'pending_retry',
+            dismissed: false,
+            warnings: [`移除损坏的清理任务文件失败（${err?.code || err?.message || 'IO_ERROR'}）`],
+          };
+        }
+      }
+      return { taskId: cleanId, status: 'dismissed', dismissed: true, preservedCount: 0, warnings };
+    }
+    const task = readRes.task;
+    if (!isValidCleanupTaskRecord(task, cleanId)) {
+      throw new Error(`清理任务不存在或格式非法：${cleanId}`);
+    }
+    const preservedCount = Array.isArray(task.items) ? task.items.length : 0;
+    await finalizeCompletedCleanupJournal({ task, taskId: cleanId, warnings, rp });
+    return { taskId: cleanId, status: 'dismissed', dismissed: true, preservedCount, warnings };
+  } finally {
+    await releaseAtomicLock(taskLockPath, taskLock.lockToken).catch(() => {});
+  }
+}

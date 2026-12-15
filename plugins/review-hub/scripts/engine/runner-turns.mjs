@@ -284,14 +284,22 @@ class RunnerTurnMixin {
     const turnKey = Symbol(pid);
     const startedAtMs = Date.now();
     const wasRetryingRef = { value: false };
-    const trackSession = (sid) => {
+    const trackSession = (sid, extra = null) => {
       if (ep?.provider !== 'agy' || !sid) return;
       let map = this.activeAgyTurns.get(run.id);
       if (!map) {
         map = new Map();
         this.activeAgyTurns.set(run.id, map);
       }
-      map.set(turnKey, { sessionId: String(sid).trim(), pid, label: ep.label || pid });
+      const prev = map.get(turnKey) || {};
+      map.set(turnKey, {
+        ...prev,
+        sessionId: String(sid).trim(),
+        pid,
+        label: ep.label || pid,
+        blindReview: Boolean(blindReviewInFlight),
+        ...(extra && typeof extra === 'object' ? extra : {}),
+      });
     };
 
     const attemptNonce = `${executionId || 'ex'}-${stepId}-${stepRunCount}-${pid}-${crypto.randomBytes(3).toString('hex')}`;
@@ -482,6 +490,11 @@ class RunnerTurnMixin {
         autoHideInSidebar,
         needTurnBoundary: stepKind === 'parallel_review',
         runtimePaths: this.runtimePaths,
+        onRegisterLiveNudge: (info) => {
+          if (info?.sessionId && typeof info?.nudge === 'function') {
+            trackSession(info.sessionId, { nudgeFn: info.nudge });
+          }
+        },
         onAttemptState: async (patch) => {
           if (patch?.sessionId && sessionLockRef?.sessionId !== patch.sessionId) {
             // Await strict lock claim BEFORE sending business bytes on a new/switched session (R2-12)!

@@ -15,10 +15,11 @@ import {
   acquireSessionLockWithReclaim,
   releaseAtomicLock,
   shouldAutoHideManagedSession,
+  getEffectiveStepParticipantIds,
 } from './engine.mjs';
+import { DIRECT_CHAT_USER_MARKER } from './prompts.mjs';
 
 const DIRECT_CHAT_HEADER = '# 总控台 · 用户直接对话消息';
-const DIRECT_CHAT_USER_MARKER = '<!-- RH-DIRECT-CHAT-USER-MSG -->';
 const MAX_TAIL_BYTES = 2 * 1024 * 1024;
 const MAX_MSG_CHARS = 8000;
 
@@ -86,6 +87,8 @@ export function evaluateDirectChatEligibility(run, pid, { mode = 'read' } = {}) 
 
   const isRunning = run.status === 'running' || String(run.status || '').startsWith('running_');
   const curStep = run.steps?.[run.currentStepIndex || 0] || null;
+  const activePids = isRunning && curStep ? getEffectiveStepParticipantIds(run, curStep) : [];
+  const isActiveStepParticipant = Boolean(isRunning && activePids.includes(cleanPid));
   const inActiveBlindReview = Boolean(
     isRunning &&
       curStep?.kind === 'parallel_review' &&
@@ -93,12 +96,14 @@ export function evaluateDirectChatEligibility(run, pid, { mode = 'read' } = {}) 
       curStep.participants.includes(cleanPid),
   );
   if (inActiveBlindReview) {
-    const msg = '并行盲审进行中，为防串话泄密暂不可查看或插话评审对话，请等本轮双审交卷后再试';
+    const msg = '并行盲审进行中，为防串话泄密暂不可查看或自由插话评审对话，请等本轮双审交卷后再试';
     return {
       ok: false,
       canRead: false,
       canSend: false,
       canToggleWrite: false,
+      canBlindSafeWake: provider === 'agy',
+      liveNudgeMode: false,
       isReadonlyLocked: true,
       provider,
       sessionId,
@@ -110,9 +115,21 @@ export function evaluateDirectChatEligibility(run, pid, { mode = 'read' } = {}) 
 
   let canSend = true;
   let sendReason = '';
+  let liveNudgeMode = false;
   if (isRunning) {
-    canSend = false;
-    sendReason = '当前工单正在运行中，请先点击「立即急停」或等待暂停后再发消息（现在仍可只读查看记录）';
+    if (provider === 'agy' && isActiveStepParticipant) {
+      canSend = true;
+      liveNudgeMode = true;
+      sendReason = '';
+    } else if (provider === 'codex' && isActiveStepParticipant) {
+      canSend = false;
+      sendReason =
+        '当前 Codex 后台回合正在运行中，暂不支持中途插话；请先点击「立即急停」或等待本轮结束（现在仍可只读查看记录）';
+    } else {
+      canSend = false;
+      sendReason =
+        '当前工单正在运行其他角色，请等待本阶段结束或点击「立即急停」后再给该角色发消息（现在仍可只读查看记录）';
+    }
   } else if (provider === 'codex') {
     const origin = resolveParticipantCreationOrigin(ep, run.spawnedSessions);
     const takenOver = Boolean(ep.userTakenOver || spawned?.userTakenOver);
@@ -124,7 +141,7 @@ export function evaluateDirectChatEligibility(run, pid, { mode = 'read' } = {}) 
     }
   }
 
-  const canToggleWrite = Boolean(canSend && !isReadonlyLocked);
+  const canToggleWrite = Boolean(canSend && !isReadonlyLocked && !liveNudgeMode);
   const ok = mode === 'send' ? canSend : true;
 
   return {
@@ -132,6 +149,8 @@ export function evaluateDirectChatEligibility(run, pid, { mode = 'read' } = {}) 
     canRead: true,
     canSend,
     canToggleWrite,
+    canBlindSafeWake: false,
+    liveNudgeMode,
     isReadonlyLocked,
     provider,
     sessionId,
@@ -191,8 +210,26 @@ function summarizeHubPrompt(promptContent) {
 }
 
 async function parseAgyLauncherMessage(content, at) {
+  const rawContent = String(content || '');
+  const strippedTail = rawContent.replace(/<\/SYSTEM_MESSAGE>\s*$/i, '').trim();
+  // Recognize inline in-flight wake-up messages BEFORE scanning `.md` paths so they render as user bubbles!
+  const inlineUserText = extractDirectChatUserTextFromPrompt(strippedTail);
+  if (inlineUserText) {
+    return { role: 'user', tag: '运行中唤醒', at, ...clipText(inlineUserText) };
+  }
+  if (strippedTail.includes('[双评审总控台后台任务巡检')) {
+    const cleanedCheckin = strippedTail
+      .replace(/^[\s\S]*?content=/i, '')
+      .replace(/\[RH-ATTEMPT:[^\]]+\]/g, '')
+      .trim();
+    return { role: 'hub', tag: '后台任务自动巡检', at, ...clipText(cleanedCheckin, 500) };
+  }
+  if (strippedTail.includes('[双评审总控台盲审安全唤醒]')) {
+    return { role: 'hub', tag: '盲审安全唤醒', at, text: '已向盲审中的 AgY 发送安全唤醒提醒', truncated: false };
+  }
+
   // Launcher prompt references a local prompt markdown file path
-  const fileMatch = String(content || '').match(/([A-Za-z]:[\\/][^\s"'`<>]+\.md|\/[^\s"'`<>]+\.md)/);
+  const fileMatch = rawContent.match(/([A-Za-z]:[\\/][^\s"'`<>]+\.md|\/[^\s"'`<>]+\.md)/);
   if (fileMatch?.[1]) {
     try {
       const promptRaw = await fs.readFile(fileMatch[1], 'utf8');
@@ -419,6 +456,9 @@ export async function executeDirectChatTurn({
   const elig = evaluateDirectChatEligibility(run, pid, { mode: 'send' });
   if (!elig.canSend) {
     throw new Error(elig.sendReason || '当前不可向该对话发送消息');
+  }
+  if (elig.liveNudgeMode) {
+    throw new Error('该对话当前处于运行中阶段，请通过总控台运行中唤醒通道发送消息（若回合刚结束请刷新重试）');
   }
 
   const ep = run.participants[pid];

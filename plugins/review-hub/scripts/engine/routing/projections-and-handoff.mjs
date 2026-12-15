@@ -2,6 +2,7 @@ import {
   normalizeCodexServiceTier,
   formatCodexServiceTierLabel,
   formatCodexModelDisplay,
+  workspacePathsEqual,
 } from '../../paths.mjs';
 import { parseReviewHubJson } from '../../prompts.mjs';
 import { redactRawSessionUuids } from '../live-and-blind.mjs';
@@ -88,6 +89,247 @@ export function resolveDefaultRunIdForConversation(
     resolvedRunId: list[0]?.id || null,
     noBoundRunForCurrentConv: false,
   };
+}
+
+/**
+ * Filters active conversation pickers for `review_hub_inspect` (model context budget):
+ * Always pins `currentConversationId` first (if present), then keeps only entries matching
+ * `workspacePath` (or newest entries when no workspace is bound), capped cleanly to `limit`
+ * so unrelated cross-project conversations never bloat the calling agent's context window.
+ */
+export function selectInspectConversations(
+  conversations = [],
+  { workspacePath = '', currentConversationId = null, limit = 6 } = {},
+) {
+  const list = Array.isArray(conversations) ? conversations : [];
+  const cap = Math.max(0, Math.floor(Number(limit) || 0));
+  if (cap === 0 || list.length === 0) return [];
+  const hostId = String(currentConversationId || '').trim();
+  const ws = String(workspacePath || '').trim();
+
+  const out = [];
+  const seen = new Set();
+  const push = (item) => {
+    if (!item?.id || seen.has(item.id) || out.length >= cap) return;
+    seen.add(item.id);
+    out.push(item);
+  };
+
+  if (hostId) {
+    const hostItem = list.find((c) => c?.id === hostId);
+    if (hostItem) push(hostItem);
+  }
+
+  if (!ws) {
+    for (const item of list) {
+      push(item);
+      if (out.length >= cap) break;
+    }
+    return out;
+  }
+
+  const matchesWorkspace = (item) => {
+    const paths = [
+      ...(Array.isArray(item?.workspacePaths) ? item.workspacePaths : []),
+      item?.cwd || '',
+    ].filter(Boolean);
+    return paths.some((p) => workspacePathsEqual(p, ws));
+  };
+
+  for (const item of list) {
+    if (matchesWorkspace(item)) {
+      push(item);
+      if (out.length >= cap) break;
+    }
+  }
+  return out;
+}
+
+export function serializeRunSummaryForInspect(run) {
+  if (!run) return null;
+  const steps = Array.isArray(run.steps) ? run.steps : [];
+  const curIdx = Math.min(run.currentStepIndex || 0, Math.max(0, steps.length));
+  const doneSteps =
+    run.status === 'completed'
+      ? steps.length
+      : run.status === 'idle'
+        ? 0
+        : Math.min(curIdx + 1, steps.length);
+  return {
+    id: run.id,
+    version: Math.max(1, Number(run.version) || 1),
+    title: run.title || '',
+    status: run.status || 'idle',
+    progress: `${doneSteps}/${steps.length}`,
+    currentStepName: steps[curIdx]?.name || (run.status === 'completed' ? '已完成' : ''),
+    workspacePath: run.workspacePath || '',
+  };
+}
+
+const COMPACT_PRESET_SUMMARIES = Object.freeze({
+  design_led_full: '【高危重审】设计双审(仅P0/补丁最多复审1次)→D定稿交A→A落地→代码双审→D定调A改(↺)→回D结案',
+  design_ready_impl: '【中档双审】跳过设计审：A按定稿落地→代码双审→D定调A改(↺)→回D结案',
+  d_triage_code_review: '【高危/中档 · 已有代码】代码双审→D评估定调→A按指令改码(↺)→回D结案',
+  fast_code_review: '【中档单对话】已有代码双审→本对话核实改码(↺)→结案（不分离D/A）',
+  impl_quick_review: '【常规轻量 · 未写代码】直接落地→本地机检→1位AgY快审(0 Codex,上限2轮)→修真缺陷(↺)→结案',
+  quick_single_review: '【常规轻量 · 已有代码】1位AgY快审(0 Codex,仅拦P0/P1真缺陷,上限2轮)→主责修复(↺)→结案',
+  prose_dual_review: '【文案/设计稿双审】双只读评审→主责修订(↺)→结案（不跑代码耦合表）',
+  sample_gated_batch: '【打样闸门批量】方案与样张双审→D出样张→人工确认闸门→A批量落地→双审闭环',
+});
+
+/**
+ * Single authoritative on-demand payload builder for `review_hub_inspect`:
+ * - Default call returns ONLY the lean core bundle needed for 95% of workflow drafts (~2.5KB)
+ *   plus crystal-clear `onDemandHints` explaining exact parameters to expand omitted sections.
+ * - Optional `include` (`conversations` | `models` | `runs`) and `runId` expand heavier sections strictly on demand.
+ */
+export function buildInspectPayload({
+  currentConversationId = null,
+  workspacePath = '',
+  sidecarOnline = false,
+  codexAvailable = false,
+  preReviewCheckCommand = '',
+  preReviewCheckSource = 'none',
+  riskAssessment = null,
+  recommendedReviewerDefaults = null,
+  presets = [],
+  recentDocs = [],
+  runs = [],
+  agyConversations = [],
+  codexSessions = [],
+  agyModels = [],
+  codexModels = [],
+  include = [],
+  runId = '',
+} = {}) {
+  const incSet = new Set(Array.isArray(include) ? include.map((s) => String(s || '').trim().toLowerCase()) : []);
+  const wantConversations = incSet.has('conversations');
+  const wantModels = incSet.has('models');
+  const wantAllRuns = incSet.has('runs');
+  const detailRunId = String(runId || '').trim();
+  const ws = String(workspacePath || '').trim();
+
+  const compactRisk = riskAssessment
+    ? {
+        tier: riskAssessment.tier || 'unknown',
+        allowSingleReviewer: Boolean(riskAssessment.allowSingleReviewer),
+        recommendedPresetId: riskAssessment.recommendedPresetId || null,
+        summary: riskAssessment.summary || '',
+      }
+    : null;
+
+  const compactDocs = (Array.isArray(recentDocs) ? recentDocs : [])
+    .slice(0, 8)
+    .map((d) => {
+      if (typeof d === 'string') return d;
+      if (!d?.path) return '';
+      const tag = d.source === 'dirty' ? 'dirty' : d.isProposal ? 'proposal' : 'recent';
+      return `${d.path} (${tag})`;
+    })
+    .filter(Boolean);
+
+  const compactPresets = (Array.isArray(presets) ? presets : []).map((p) => ({
+    id: p.id,
+    summary: COMPACT_PRESET_SUMMARIES[p.id] || p.description || p.name || p.id,
+  }));
+
+  const allRuns = Array.isArray(runs) ? runs : [];
+  const unfinishedRuns = allRuns.filter((r) => r && r.status !== 'completed');
+  const completedCount = allRuns.length - unfinishedRuns.length;
+  const scopedActiveRuns = ws
+    ? [
+        ...unfinishedRuns.filter((r) => r.workspacePath && workspacePathsEqual(r.workspacePath, ws)),
+        ...unfinishedRuns.filter((r) => !r.workspacePath || !workspacePathsEqual(r.workspacePath, ws)),
+      ]
+    : unfinishedRuns;
+
+  const payload = {
+    currentConversationId: currentConversationId || null,
+    workspacePath: ws,
+    sidecarOnline: Boolean(sidecarOnline),
+    codexAvailable: Boolean(codexAvailable),
+    preReviewCheckCommand: preReviewCheckCommand || '',
+    preReviewCheckSource: preReviewCheckSource || 'none',
+    riskAssessment: compactRisk,
+    riskTierPolicy:
+      '三档选型：①【高危重审】riskAssessment.tier==="high"或涉及共享状态/存读档/权限安全/核心引擎→必选双盲预设(design_led_full/d_triage_code_review)；②【中档双审】设计已定仅需代码双审→选design_ready_impl/fast_code_review；③【常规轻量】局部UI/独立小功能/文案配置/单点修复→必选单AgY快审(impl_quick_review/quick_single_review，0 Codex上限2轮)，严禁小活儿惯性开8步design_led_full；rationale开头须标明档位及理由。',
+    recommendedReviewerDefaults: recommendedReviewerDefaults || {
+      agy: { model: 'gemini-4-neon-xhigh' },
+      codex: { model: 'gpt-6.2-astra', effort: 'ultra' },
+      policy: '评审槽位默认用最高思考强度（照抄上方或省略）；严禁自行填 high / medium / low，除非用户要求降档并传 allowLowerReviewerEffort=true。',
+    },
+    recentDocs: compactDocs,
+    presets: compactPresets,
+  };
+
+  if (wantAllRuns) {
+    payload.runs = allRuns.slice(0, 10).map((r) => serializeRunSummaryForInspect(r));
+  } else {
+    payload.activeRuns = scopedActiveRuns.slice(0, 5).map((r) => serializeRunSummaryForInspect(r));
+    if (completedCount > 0) {
+      payload.completedRunCount = completedCount;
+    }
+  }
+
+  if (detailRunId) {
+    const target = allRuns.find((r) => r?.id === detailRunId) || null;
+    if (target) {
+      payload.runDetail = serializeRunForModel(target);
+    } else {
+      payload.runDetailError = `未找到工单 ${detailRunId}`;
+    }
+  }
+
+  if (wantConversations) {
+    payload.agyConversations = selectInspectConversations(agyConversations, {
+      workspacePath: ws,
+      currentConversationId,
+      limit: 6,
+    }).map((c) => ({
+      id: c.id,
+      title: c.title,
+      cwd: c.cwd || '',
+      contextPct: c.context?.available ? c.context.pct : null,
+      contextHealth: c.context?.health || null,
+    }));
+    payload.codexSessions = selectInspectConversations(codexSessions, {
+      workspacePath: ws,
+      limit: 5,
+    }).map((c) => ({
+      id: c.id,
+      title: c.title,
+      cwd: c.cwd || '',
+      contextPct: c.context?.available ? c.context.pct : null,
+      contextHealth: c.context?.health || null,
+    }));
+  }
+
+  if (wantModels) {
+    payload.agyModels = (Array.isArray(agyModels) ? agyModels : []).map((m) => (typeof m === 'string' ? m : m.id)).filter(Boolean);
+    payload.codexModels = (Array.isArray(codexModels) ? codexModels : []).slice(0, 8).map((m) => ({
+      slug: m.slug,
+      highestEffort: m.highestEffort || m.defaultEffort || 'ultra',
+      serviceTiers: Array.isArray(m.serviceTiers) ? m.serviceTiers.map((t) => (typeof t === 'string' ? t : t.id)).filter(Boolean) : [],
+    }));
+  }
+
+  const hints = {};
+  if (!wantConversations) {
+    hints.conversations = '建单通常仅绑定 currentConversationId（其余选 new）；若需绑定其他已有 AgY/Codex 对话，传 include:["conversations"]';
+  }
+  if (!wantModels) {
+    hints.models = '默认直接用 recommendedReviewerDefaults 即可；若需换模型或查 Codex serviceTiers 极速档，传 include:["models"]';
+  }
+  if (!wantAllRuns && !detailRunId) {
+    hints.runs = '默认仅列未结案工单摘要；查含已完成的近期工单传 include:["runs"]，修改某张工单前查其完整步骤传 runId:"rh-..."';
+  } else if (!detailRunId) {
+    hints.runDetail = '修改某张工单前如需查看完整步骤/槽位/不变量，传 runId:"rh-..."';
+  }
+  if (Object.keys(hints).length > 0) {
+    payload.onDemandHints = hints;
+  }
+
+  return payload;
 }
 
 export function serializeRunForModel(run) {

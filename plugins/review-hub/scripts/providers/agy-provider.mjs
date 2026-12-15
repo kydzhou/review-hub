@@ -28,6 +28,10 @@ import {
   sleep,
   killProcessTree,
 } from './process-guard.mjs';
+import {
+  buildAgyBgTaskCheckinPrompt,
+  buildAgyLiveNudgePrompt,
+} from '../prompts.mjs';
 
 /**
  * Queries Antigravity LS conversation run state. Returns explicit runState string or `null`.
@@ -313,6 +317,7 @@ export async function runAgyTurn({
   creationOrigin = 'hub_spawned',
   runtimePaths = DEFAULT_RUNTIME_PATHS,
   onAttemptState = null,
+  onRegisterLiveNudge = null,
   signal,
   onProgress,
 }) {
@@ -435,12 +440,83 @@ export async function runAgyTurn({
       ? endpoint.retryDelaysMs
       : [15_000, 30_000, 60_000];
   const pollIntervalMs = Number(endpoint.pollIntervalMs) > 0 ? Number(endpoint.pollIntervalMs) : 2500;
+  const bgTaskNudgeDelayMs =
+    typeof endpoint.bgTaskNudgeDelayMs === 'number'
+      ? Math.max(0, Math.floor(endpoint.bgTaskNudgeDelayMs))
+      : 10 * 60_000;
+  const maxBgTaskNudges =
+    typeof endpoint.maxBgTaskNudges === 'number'
+      ? Math.max(0, Math.floor(endpoint.maxBgTaskNudges))
+      : 2;
 
   let lastSeenActivityStep = beforeStepIndex;
   let quietSince = Date.now();
+  let pendingBgQuietSince = 0;
+  let bgCheckinsSent = 0;
+  let liveNudgeCount = 0;
   let idleSince = 0;
   let autoRetries = 0;
   const knownPendingTaskIds = new Set();
+
+  // Single authoritative managed follow-up dispatcher shared by BOTH 10-min auto BG-task check-in
+  // AND manual live Direct Chat wake-up: registers sub-nonce BEFORE sending bytes so
+  // `matchAgyAttemptReply` NEVER falsely trips `agy_external_interjection`!
+  const dispatchManagedFollowup = async ({ nonceSuffix, promptText: followupPrompt, logText = '', resetBgTimer = true }) => {
+    if (!convId || signal?.aborted) {
+      throw new Error('目标 AgY 会话尚未就绪或已中止');
+    }
+    const subNonce = `${effectiveNonce}:${nonceSuffix}`;
+    ownedPromptNonces.push(subNonce);
+    await onAttemptState?.({
+      ownedPromptNonces: [...ownedPromptNonces],
+    });
+    await execAgentApi(['send-message', convId, followupPrompt], signal, rp);
+    if (signal?.aborted) throw new Error('ABORTED');
+    await archiveManagedSession();
+    quietSince = Date.now();
+    idleSince = 0;
+    if (resetBgTimer) {
+      pendingBgQuietSince = Date.now();
+    }
+    if (logText) {
+      onProgress?.({
+        stage: 'running',
+        phase: 'running',
+        sessionId: convId,
+        autoArchived,
+        message: logText,
+        logText,
+      });
+    }
+    return { ok: true, sessionId: convId, subNonce };
+  };
+
+  onRegisterLiveNudge?.({
+    sessionId: convId,
+    nudge: async ({ message = '', blindSafeWake = false } = {}) => {
+      liveNudgeCount += 1;
+      const suffix = `${blindSafeWake ? 'bw' : 'u'}${liveNudgeCount}`;
+      const subNonce = `${effectiveNonce}:${suffix}`;
+      const nudgePrompt = buildAgyLiveNudgePrompt({
+        promptFilePath,
+        userMessage: message,
+        expectStructuredJson,
+        useResultFile: Boolean(resultFilePath),
+        isReadonly: isReadonlyRole,
+        isBlindSafeWake: Boolean(blindSafeWake),
+        nudgeNonce: subNonce,
+      });
+      const logText = blindSafeWake
+        ? `🔔 已向盲审中的 AgY (${convId.slice(0, 8)}) 发送安全唤醒提醒`
+        : `🔔 你已向运行中的 AgY (${convId.slice(0, 8)}) 发送唤醒/纠偏消息，原流水线继续等待回执...`;
+      return dispatchManagedFollowup({
+        nonceSuffix: suffix,
+        promptText: nudgePrompt,
+        logText,
+        resetBgTimer: true,
+      });
+    },
+  });
 
   while (!maxWaitMs || Date.now() - startedAt < maxWaitMs) {
     await sleep(pollIntervalMs, signal);
@@ -505,6 +581,9 @@ export async function runAgyTurn({
     if (turnState.latestStepIndex > lastSeenActivityStep) {
       lastSeenActivityStep = turnState.latestStepIndex;
       quietSince = Date.now();
+      if (pendingBgQuietSince > 0) {
+        pendingBgQuietSince = Date.now();
+      }
     }
 
     const recentActions = (turnState.recentActivities || [])
@@ -531,9 +610,38 @@ export async function runAgyTurn({
     const currentAction = currentActionObj.label;
 
     if (pendingBgCount > 0 && !bgCheck.settled) {
-      quietSince = Date.now();
+      const bgNow = Date.now();
+      if (!pendingBgQuietSince) pendingBgQuietSince = bgNow;
+      quietSince = bgNow;
       idleSince = 0;
       await onAttemptState?.({ knownPendingTaskIds: Array.from(knownPendingTaskIds) });
+      if (
+        bgTaskNudgeDelayMs > 0 &&
+        bgCheckinsSent < maxBgTaskNudges &&
+        bgNow - pendingBgQuietSince >= bgTaskNudgeDelayMs
+      ) {
+        bgCheckinsSent += 1;
+        const suffix = `bg${bgCheckinsSent}`;
+        const checkinNonce = `${effectiveNonce}:${suffix}`;
+        const waitMins = Math.max(1, Math.round(bgTaskNudgeDelayMs / 60_000));
+        const checkinPrompt = buildAgyBgTaskCheckinPrompt(promptFilePath, {
+          checkinNum: bgCheckinsSent,
+          maxCheckins: maxBgTaskNudges,
+          pendingTaskIds: Array.from(knownPendingTaskIds),
+          waitMinutes: waitMins,
+          expectStructuredJson,
+          useResultFile: Boolean(resultFilePath),
+          isReadonly: isReadonlyRole,
+          checkinNonce,
+        });
+        await dispatchManagedFollowup({
+          nonceSuffix: suffix,
+          promptText: checkinPrompt,
+          logText: `⏰ 检测到后台任务已静默超过 ${waitMins} 分钟未回报，已自动提醒 AgY (${convId.slice(0, 8)}) 检查任务状态（第 ${bgCheckinsSent}/${maxBgTaskNudges} 次）`,
+          resetBgTimer: true,
+        });
+        continue;
+      }
       onProgress?.({
         stage: 'running',
         phase: 'running',
@@ -544,10 +652,11 @@ export async function runAgyTurn({
         currentAction,
         currentActionSpec: currentActionObj,
         recentActions,
-        message: `AgY ${convId.slice(0, 8)} 等待 ${pendingBgCount} 个后台任务完成 (${Math.round((Date.now() - startedAt) / 1000)}s)...`,
+        message: `AgY ${convId.slice(0, 8)} 等待 ${pendingBgCount} 个后台任务完成 (${Math.round((bgNow - startedAt) / 1000)}s)...`,
       });
       continue;
     }
+    pendingBgQuietSince = 0;
 
     if (isAgyTerminalState(lsState)) {
       if (!idleSince) idleSince = Date.now();

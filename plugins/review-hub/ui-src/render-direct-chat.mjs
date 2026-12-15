@@ -64,6 +64,8 @@ export function renderDirectChatView(run) {
   const messages = Array.isArray(dc.messages) ? dc.messages : [];
   const canSend = Boolean(elig?.canSend);
   const canToggleWrite = Boolean(elig?.canToggleWrite);
+  const liveNudgeMode = Boolean(elig?.liveNudgeMode);
+  const canBlindSafeWake = Boolean(elig?.canBlindSafeWake);
 
   return `
     <div class="card stack direct-chat-shell">
@@ -119,28 +121,48 @@ export function renderDirectChatView(run) {
 
       ${
         elig && !canSend
-          ? `<div class="banner warning" style="padding:8px 10px;font-size:12px;">
+          ? `<div class="banner warning" style="padding:8px 10px;font-size:12px;display:flex;flex-direction:column;gap:8px;align-items:flex-start;">
                <span>${esc(elig.sendReason || '当前暂不可向该对话发送消息')}</span>
+               ${
+                 canBlindSafeWake
+                   ? `<button class="btn btn-sm btn-primary" id="blindSafeWakeBtn" ${dc.sending ? 'disabled' : ''}>
+                        ${dc.sending ? '⏳ 发送安全唤醒中...' : '🔔 盲审安全催醒（不看正文，仅提醒检查卡住的后台任务）'}
+                      </button>`
+                   : ''
+               }
              </div>`
           : `<div class="chat-composer">
+               ${
+                 liveNudgeMode
+                   ? `<div class="banner info" style="padding:6px 10px;font-size:12px;margin-bottom:6px;">
+                        ⚡ 当前回合运行中 · 发消息会直接唤醒/纠偏「${esc(label)}」，原流水线不中断并继续自动接回执（后台任务静默超 10 分钟也会自动提醒）
+                      </div>`
+                   : ''
+               }
                <textarea
                  class="txt"
                  id="directChatInput"
                  style="min-height:66px;"
-                 placeholder="直接向「${esc(label)}」发消息（例如纠正角色定位、追问原因、指出遗漏）... Ctrl+Enter 发送"
+                 placeholder="${
+                   liveNudgeMode
+                     ? `直接向运行中的「${esc(label)}」发送唤醒或纠偏指令（例如：检查卡住的后台任务，清理后继续完成并交回执）... Ctrl+Enter 发送`
+                     : `直接向「${esc(label)}」发消息（例如纠正角色定位、追问原因、指出遗漏）... Ctrl+Enter 发送`
+                 }"
                  ${dc.sending ? 'disabled' : ''}
                >${esc(dc.inputDraft || '')}</textarea>
                <div class="chat-composer-bar">
                  ${
-                   canToggleWrite
-                     ? `<label class="chk-line" style="font-size:12px;color:var(--rh-text-2);cursor:pointer;">
-                          <input type="checkbox" id="directChatAllowWriteChk" ${dc.allowWrite ? 'checked' : ''} ${dc.sending ? 'disabled' : ''} />
-                          <span>允许顺手操作工作区（默认仅聊天纠偏，不动文件）</span>
-                        </label>`
-                     : `<span class="pill" style="font-size:11px;">🔒 只读模式（仅对话交流，不动文件）</span>`
+                   liveNudgeMode
+                     ? `<button class="btn btn-sm" id="quickWakeDirectChatBtn" ${dc.sending ? 'disabled' : ''}>🔔 一键催醒（后台任务卡住）</button>`
+                     : canToggleWrite
+                       ? `<label class="chk-line" style="font-size:12px;color:var(--rh-text-2);cursor:pointer;">
+                            <input type="checkbox" id="directChatAllowWriteChk" ${dc.allowWrite ? 'checked' : ''} ${dc.sending ? 'disabled' : ''} />
+                            <span>允许顺手操作工作区（默认仅聊天纠偏，不动文件）</span>
+                          </label>`
+                       : `<span class="pill" style="font-size:11px;">🔒 只读模式（仅对话交流，不动文件）</span>`
                  }
                  <button class="btn btn-primary" id="sendDirectChatBtn" ${dc.sending || !canSend ? 'disabled' : ''}>
-                   ${dc.sending ? '⏳ 等待回复中...' : '发送消息'}
+                   ${dc.sending ? (liveNudgeMode ? '⏳ 发送唤醒中...' : '⏳ 等待回复中...') : liveNudgeMode ? '发送唤醒消息' : '发送消息'}
                  </button>
                </div>
              </div>`

@@ -30,7 +30,7 @@ import {
   isProcessAliveWithFingerprint,
   getProcessFingerprint,
 } from './providers.mjs';
-import { retryCleanupTask, cleanupAgyConversationsSafely } from './cleanup.mjs';
+import { retryCleanupTask, dismissCleanupTask, cleanupAgyConversationsSafely } from './cleanup.mjs';
 import {
   readSoundNotifySettings,
   classifyReviewHubSoundEvent,
@@ -95,6 +95,7 @@ function checkHotReload({ allowBeforePoll = false } = {}) {
 const BACKGROUND_DISPATCH_ACTIONS = new Set([
   'cleanup_conversations',
   'retry_cleanup_task',
+  'dismiss_cleanup_task',
   'retry_pending_public_copies',
   'query_conversation_status',
   'direct_chat_participant',
@@ -351,10 +352,31 @@ async function handleClaimedCommandInner(claimedPath) {
 
   try {
     if (action === 'direct_chat_participant') {
+      const targetPid = String(payload.participantId || '').trim();
+      const blindSafeWake = Boolean(payload.blindSafeWake);
+      if (blindSafeWake || runner.hasActiveAgyTurn(runId, targetPid)) {
+        const nudgeRes = await runner.nudgeActiveAgyTurn(runId, targetPid, {
+          message: String(payload.message || ''),
+          blindSafeWake,
+        });
+        await writeImmutableCommandResult(cmdId, {
+          ok: true,
+          action: 'direct_chat_participant',
+          mode: 'live_nudge',
+          blindSafeWake: nudgeRes.blindSafeWake,
+          runId,
+          participantId: targetPid,
+          provider: 'agy',
+          sessionId: nudgeRes.sessionId,
+          writePolicy: 'inherit',
+          replyText: '',
+        });
+        return;
+      }
       const chatRes = await executeDirectChatTurn({
         store,
         runId,
-        pid: String(payload.participantId || '').trim(),
+        pid: targetPid,
         message: String(payload.message || ''),
         allowWrite: Boolean(payload.allowWrite),
         runtimePaths: rp,
@@ -363,8 +385,9 @@ async function handleClaimedCommandInner(claimedPath) {
       await writeImmutableCommandResult(cmdId, {
         ok: true,
         action: 'direct_chat_participant',
+        mode: 'direct_turn',
         runId,
-        participantId: String(payload.participantId || '').trim(),
+        participantId: targetPid,
         provider: chatRes.provider,
         sessionId: chatRes.sessionId,
         writePolicy: chatRes.writePolicy,
@@ -437,6 +460,16 @@ async function handleClaimedCommandInner(claimedPath) {
         taskId: payload.taskId,
         store,
         currentConversationId: payload.currentConversationId || null,
+        runtimePaths: rp,
+      });
+      await writeImmutableCommandResult(cmdId, { ok: true, result: res });
+      return;
+    }
+
+    if (action === 'dismiss_cleanup_task') {
+      const res = await dismissCleanupTask({
+        taskId: payload.taskId,
+        store,
         runtimePaths: rp,
       });
       await writeImmutableCommandResult(cmdId, { ok: true, result: res });

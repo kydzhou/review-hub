@@ -542,9 +542,12 @@ export function renderCleanupView() {
                          ? t.items.filter((i) => i?.provider === 'codex').length
                          : t.remainingCodexIds?.length || 0;
                    return `
-                 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;">
+                 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12px;">
                    <span>任务 ${esc(t.taskId)} · ${t.readError ? '任务文件读取异常（待核查）' : `剩余 ${agyCnt} 个 AgY 对话 / ${codexCnt} 个 Codex 对话`}</span>
-                   <button class="btn btn-sm btn-primary" data-retry-cleanup-task="${esc(t.taskId)}" ${state.busy ? 'disabled' : ''}>↻ 重试清理</button>
+                   <div class="bar-group">
+                     <button class="btn btn-sm btn-primary" data-retry-cleanup-task="${esc(t.taskId)}" ${state.busy ? 'disabled' : ''}>↻ 重试清理</button>
+                     <button class="btn btn-sm" data-dismiss-cleanup-task="${esc(t.taskId)}" title="仅清除这条挂起的清理记录，保留尚未清理的对话" ${state.busy ? 'disabled' : ''}>放弃（保留对话）</button>
+                   </div>
                  </div>
                `;
                  })

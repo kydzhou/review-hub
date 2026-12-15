@@ -18,6 +18,7 @@ import {
   scanCleanupCandidates,
   executeCleanup,
   retryCleanupTask,
+  dismissCleanupTask,
   cleanupAgyConversationsSafely,
 } from '../cleanup.mjs';
 
@@ -392,6 +393,38 @@ export function registerAppOnlyTools(
   );
 
   server.registerTool(
+    'app_cleanup_dismiss_task',
+    {
+      title: 'Dismiss pending cleanup task',
+      description: 'Internal app-only tool to dismiss a stuck pending cleanup task while strictly preserving remaining conversations.',
+      inputSchema: z.object({ taskId: z.string().regex(SAFE_CLEANUP_TASK_ID_RE) }),
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    async (args, extra = {}) => {
+      const currentConversationId = getHostConvId(extra);
+      const system = await getSystemStatus();
+      let result;
+      if (system.sidecarOnline) {
+        const cmdId = await enqueueCommand('dismiss_cleanup_task', '__cleanup__', {
+          taskId: args.taskId,
+        });
+        const rec = await waitForCommandResult(cmdId, 8000);
+        if (!rec) throw new Error('后台编排器未在时限内确认放弃结果，请稍后刷新核对');
+        if (!rec.ok) throw new Error(rec.error || '放弃清理任务失败');
+        result = rec.result;
+      } else {
+        result = await dismissCleanupTask({
+          taskId: args.taskId,
+          store,
+          runtimePaths: rp,
+        });
+      }
+      const hub = await buildHubState({ selectedRunId: null, includePickers: false, currentConversationId });
+      return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: { hub, result } };
+    },
+  );
+
+  server.registerTool(
     'app_analyze_impact',
     {
       title: 'Analyze workspace coupling impact',
@@ -579,13 +612,14 @@ export function registerAppOnlyTools(
   server.registerTool(
     'app_send_participant_chat',
     {
-      title: 'Send direct message to participant conversation',
-      description: 'Internal app-only tool to send a direct user message to a bound AgY or managed Codex participant session.',
+      title: 'Send direct message or live wake-up nudge to participant conversation',
+      description: 'Internal app-only tool to send a direct user message or an in-flight wake-up nudge to a bound AgY or managed Codex participant session.',
       inputSchema: z.object({
         runId: z.string(),
         participantId: z.string(),
-        message: z.string().min(1).max(12000),
+        message: z.string().max(12000).optional(),
         allowWrite: z.boolean().optional(),
+        blindSafeWake: z.boolean().optional(),
         cmdId: z.string().optional(),
       }),
       _meta: { ui: { visibility: ['app'] } },
@@ -593,11 +627,13 @@ export function registerAppOnlyTools(
     async (args) => {
       const run = await store.getRun(args.runId);
       if (!run) throw new Error(`工单不存在：${args.runId}`);
+      const blindSafeWake = Boolean(args.blindSafeWake);
       const cleanMsg = String(args.message || '').trim();
-      if (!cleanMsg) throw new Error('请输入要发送的消息内容');
+      if (!blindSafeWake && !cleanMsg) throw new Error('请输入要发送的消息内容');
 
       const eligibility = evaluateDirectChatEligibility(run, args.participantId, { mode: 'send' });
-      if (!eligibility.canSend) {
+      const allowed = blindSafeWake ? Boolean(eligibility.canBlindSafeWake) : Boolean(eligibility.canSend);
+      if (!allowed) {
         throw new Error(eligibility.sendReason || '当前不可向该对话发送消息');
       }
       const system = await getSystemStatus();
@@ -610,16 +646,38 @@ export function registerAppOnlyTools(
         run.id,
         {
           participantId: args.participantId,
-          message: cleanMsg,
-          allowWrite: Boolean(args.allowWrite && !eligibility.isReadonlyLocked),
+          message: blindSafeWake ? '' : cleanMsg,
+          allowWrite: Boolean(args.allowWrite && !eligibility.isReadonlyLocked && !eligibility.liveNudgeMode),
+          blindSafeWake,
         },
         args.cmdId || `chat-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       );
+
+      if (eligibility.liveNudgeMode || blindSafeWake) {
+        const ack = await waitForCommandResult(cmdId, 6000);
+        if (ack && ack.ok === false) {
+          throw new Error(ack.error || '发送运行中唤醒指令失败');
+        }
+        return {
+          content: [{ type: 'text', text: ack?.ok ? `Live wake sent (${cmdId})` : `Queued live wake (${cmdId})` }],
+          structuredContent: {
+            ok: true,
+            liveNudge: true,
+            blindSafeWake,
+            confirmed: Boolean(ack?.ok),
+            cmdId,
+            runId: run.id,
+            participantId: args.participantId,
+            eligibility,
+          },
+        };
+      }
 
       return {
         content: [{ type: 'text', text: `Queued direct chat (${cmdId})` }],
         structuredContent: {
           ok: true,
+          liveNudge: false,
           cmdId,
           runId: run.id,
           participantId: args.participantId,

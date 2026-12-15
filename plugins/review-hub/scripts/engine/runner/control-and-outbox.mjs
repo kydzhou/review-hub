@@ -96,6 +96,47 @@ class RunnerControlAndOutboxMixin {
     return out;
   }
 
+  hasActiveAgyTurn(runId, pid) {
+    const map = this.activeAgyTurns.get(runId);
+    if (!map || map.size === 0) return false;
+    const cleanPid = String(pid || '').trim();
+    for (const entry of map.values()) {
+      if (entry?.pid === cleanPid && typeof entry?.nudgeFn === 'function') return true;
+    }
+    return false;
+  }
+
+  async nudgeActiveAgyTurn(runId, pid, { message = '', blindSafeWake = false } = {}) {
+    const map = this.activeAgyTurns.get(runId);
+    const cleanPid = String(pid || '').trim();
+    let target = null;
+    if (map) {
+      for (const entry of map.values()) {
+        if (entry?.pid === cleanPid && typeof entry?.nudgeFn === 'function') {
+          target = entry;
+          break;
+        }
+      }
+    }
+    if (!target) {
+      throw new Error('该对话当前没有运行中的 AgY 回合（可能刚刚已结束），请刷新后再试');
+    }
+    // Server-authoritative blind-review zero-leak guard: during active blind review, ALWAYS force fixed neutral prompt!
+    const forceBlindSafe = Boolean(target.blindReview || blindSafeWake);
+    const res = await target.nudgeFn({
+      message: forceBlindSafe ? '' : String(message || '').trim(),
+      blindSafeWake: forceBlindSafe,
+    });
+    return {
+      ok: true,
+      mode: 'live_nudge',
+      blindSafeWake: forceBlindSafe,
+      provider: 'agy',
+      sessionId: res?.sessionId || target.sessionId,
+      label: target.label || cleanPid,
+    };
+  }
+
   stopRun(runId, expectedExecutionId = null) {
     const entry = this.activeControllers.get(runId);
     if (!entry) return false;

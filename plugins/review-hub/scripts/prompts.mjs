@@ -4,6 +4,10 @@ export {
   buildUserDecisionsBlock,
   buildAgyLauncherPrompt,
   buildAgyAutoRetryPrompt,
+  DIRECT_CHAT_USER_MARKER,
+  DEFAULT_LIVE_WAKE_MESSAGE,
+  buildAgyBgTaskCheckinPrompt,
+  buildAgyLiveNudgePrompt,
   normalizeDesignIdeasList,
 } from './prompts/shared-anchors.mjs';
 

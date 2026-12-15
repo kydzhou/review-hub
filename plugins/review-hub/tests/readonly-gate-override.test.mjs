@@ -22,7 +22,9 @@ async function makeIsolatedEnv(prefix = 'rh-ro-override-') {
     defaultWorkspace: ws,
     isolated: true,
   });
-  const store = new ReviewHubStore({ runtimePaths: rp });
+  const store = new ReviewHubStore(rp);
+  assert.equal(store.runtimePaths.isIsolated, true);
+  assert.ok(store.runsDir.startsWith(root));
   return { root, ws, rp, store };
 }
 
@@ -162,7 +164,7 @@ test('readonly_enforcement_required: exposes explicit prompt-only override, upgr
 });
 
 test('readonly_enforcement_required: overriding a hub_spawned writable AgY session never falsely flips readonlyProfile=true and enforces read-only prompt', async () => {
-  const { root, ws, store } = await makeIsolatedEnv('rh-ro-hub-');
+  const { root, ws, rp, store } = await makeIsolatedEnv('rh-ro-hub-');
   try {
     const hubWritableSid = '33333333-3333-4333-8333-333333333333';
     const run = await store.createRun({
@@ -245,6 +247,11 @@ test('readonly_enforcement_required: overriding a hub_spawned writable AgY sessi
     const attempts = await store.listRunAttempts(run.id);
     assert.equal(attempts.length, 1);
     assert.equal(attempts[0].readonlyProfileEnforced, false);
+
+    // Regression guard: passing `{ runtimePaths: rp }` wrapper to ReviewHubStore MUST unwrap cleanly and NEVER fall back to real host stateDir!
+    const wrappedStore = new ReviewHubStore({ runtimePaths: rp });
+    assert.equal(wrappedStore.runtimePaths.isIsolated, true);
+    assert.equal(wrappedStore.runsDir, store.runsDir);
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }

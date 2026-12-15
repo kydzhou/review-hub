@@ -13,15 +13,16 @@ import {
   resolveDefaultWorkspace,
   resolveConversationWorkspace,
 } from './paths.mjs';
-import { analyzeWorkspaceImpact } from './coupling.mjs';
+import { analyzeWorkspaceImpact, listRecentWorkspaceDocs } from './coupling.mjs';
 import { resolvePreReviewCheckCommand } from './pre-review-check.mjs';
-import { buildPresetWorkflow } from './presets.mjs';
+import { buildPresetWorkflow, listPresetSummaries } from './presets.mjs';
 import {
   ReviewHubStore,
   applyRunPatch,
   hasLegacyReadonlyPrimarySlots,
   enforceHighestReviewerThinking,
   enforceMinReviewMaxLoops,
+  buildInspectPayload,
   serializeRunForModel,
   formatRunOutline,
 } from './engine.mjs';
@@ -99,7 +100,7 @@ const participantSchema = z.object({
     .string()
     .optional()
     .describe(
-      '仅 Codex 槽位有效，按单个对话控制速度模式（绝不修改全局 config.toml）：不填或 "default" 沿用标准速度；"fast"（等价 "priority"）为 2x 快速档；"ultrafast" 为极速档（需所选模型在 review_hub_inspect.codexModels[].serviceTiers 中支持，额度消耗更高）',
+      '仅 Codex 槽位有效，按单个对话控制速度模式（绝不修改全局 config.toml）：不填或 "default" 沿用标准速度；"fast"（等价 "priority"）为 2x 快速档；"ultrafast" 为极速档（需所选模型支持，可传 review_hub_inspect({ include: ["models"] }) 核对 codexModels[].serviceTiers，额度消耗更高）',
     ),
   defaultWritePolicy: z
     .enum(['read-only', 'workspace-write'])
@@ -210,35 +211,65 @@ server.registerTool(
 server.registerTool(
   'review_hub_inspect',
   {
-    title: '探测总控台会话与工作流环境',
+    title: '探测总控台会话与工作流环境（按需精简输出）',
     description:
-      '只读探测：返回当前对话 ID、近期 AgY/Codex 会话列表及实时上下文占比、可用模型（含 Codex 各模型支持的 highestEffort 与 serviceTiers 速度档位）、recommendedReviewerDefaults（评审默认必须直接采用其中的最高思考强度，严禁自行选 high/medium/low）、工作区近期改动文档、内置工作流模板与现有工单概要（含 version）。',
+      '只读探测（按需精简输出）：默认仅返回建单核心包（当前对话 ID、工作区、送审前机检、风险评估与三档策略、recommendedReviewerDefaults、精简预设与近期文档、未结案工单摘要），单次调用即可直接建单；仅在确实需要时通过 include / runId 按需展开：include=["conversations"] 查可绑定的历史 AgY/Codex 对话与上下文占比、include=["models"] 查全量模型及 Codex serviceTiers 速度档、include=["runs"] 查含已完成的近期工单摘要，或传 runId 展开单张工单的完整步骤与槽位明细（修改既有工单前使用）。',
     inputSchema: z.object({
-      workspacePath: z.string().optional().describe('可选：工作区路径'),
+      workspacePath: z.string().optional().describe('可选：目标工作区绝对路径'),
+      include: z
+        .array(z.enum(['conversations', 'models', 'runs']))
+        .optional()
+        .describe(
+          '可选按需展开模块：conversations（可绑定历史 AgY/Codex 对话与上下文占比）、models（全量模型列表与 Codex serviceTiers 速度档）、runs（含已完成的近期工单摘要）；常规建单无需传',
+        ),
+      runId: z
+        .string()
+        .optional()
+        .describe('可选：指定单张工单 ID（如 rh-...），仅展开该工单的完整步骤、槽位与不变量明细供修改'),
     }),
   },
   async (args = {}, extra = {}) => {
     const currentConversationId = getHostConvId(extra);
+    const includeList = Array.isArray(args?.include) ? args.include : [];
+    const wantConversations = includeList.includes('conversations');
+    const detailRunId = String(args?.runId || '').trim();
     // Single workspace priority shared with `buildHubState` and `store.createRun`: explicit -> verified host -> default (R1-1, R2-5)!
     const [hostWs, defaultWs] = await Promise.all([
       currentConversationId ? resolveConversationWorkspace(currentConversationId, rp).catch(() => '') : Promise.resolve(''),
       resolveDefaultWorkspace(rp),
     ]);
     const ws = normalizeWorkspacePath(args?.workspacePath || hostWs || defaultWs || '');
-    const [system, pickers, runs, impact, preCheckInfo] = await Promise.all([
+
+    // Fast path: skip scanning 50+ AgY/Codex history transcripts when caller doesn't need `conversations`!
+    const [system, pickersOrLite, runs, impact, preCheckInfo] = await Promise.all([
       getSystemStatus(),
-      loadPickerOptions({
-        withContexts: true,
-        workspacePath: ws,
-        currentConversationId,
-        currentHostWorkspace: hostWs,
-      }),
+      wantConversations
+        ? loadPickerOptions({
+            withContexts: true,
+            workspacePath: ws,
+            currentConversationId,
+            currentHostWorkspace: hostWs,
+          })
+        : Promise.all([
+            listAgyModels(rp),
+            listCodexModels(rp),
+            ws ? listRecentWorkspaceDocs(ws, 8) : Promise.resolve([]),
+          ]).then(([agyModels, codexModels, recentDocs]) => ({
+            agyConversations: [],
+            codexSessions: [],
+            agyModels,
+            codexModels,
+            recentDocs,
+            presets: listPresetSummaries(),
+          })),
       store.listRuns(),
       ws ? analyzeWorkspaceImpact(ws).catch(() => null) : Promise.resolve(null),
       resolvePreReviewCheckCommand({ workspacePath: ws }, rp).catch(() => ({ command: '', source: 'none' })),
     ]);
 
-    const payload = {
+    const agyModels = pickersOrLite.agyModels || [];
+    const codexModels = pickersOrLite.codexModels || [];
+    const payload = buildInspectPayload({
       currentConversationId,
       workspacePath: ws,
       sidecarOnline: system.sidecarOnline,
@@ -246,37 +277,25 @@ server.registerTool(
       preReviewCheckCommand: preCheckInfo?.command || '',
       preReviewCheckSource: preCheckInfo?.source || 'none',
       riskAssessment: impact?.riskAssessment || null,
-      riskTierPolicy:
-        '三档对号入座选型原则（既防高危漏审，也防小活儿过度开顶配）：①【高危重审档】仅当 riskAssessment.tier === "high"（命中横切枢纽/跨多域/高危路径/大改动）或需求本身明确涉及共享状态、存读档/迁移/回滚、权限安全、核心引擎时，必须选用双盲重审预设（design_led_full / d_triage_code_review），严禁私自降为单审；②【中档代码双审】设计口径已清晰、只需代码双审把关时选 design_ready_impl / fast_code_review（跳过设计双审）；③【常规轻量单审档】凡属局部 UI、单个面板、独立小功能、配置/文案微调或单点 Bug 修复，必须主动选用单 AgY 快审（未写代码选 impl_quick_review，已有代码选 quick_single_review，0 Codex、上限 2 轮），严禁把小活儿硬塞进 8 步 design_led_full！当 riskAssessment.tier === "unknown"（尚未写代码）时，按需求本身风险直接分流，不要习惯性默认选 design_led_full；且必须在 rationale 开头标明「【高危重审】/【中档双审】/【常规轻量】」及定级理由。',
-      agyConversations: pickers.agyConversations.slice(0, 15).map((c) => ({
-        id: c.id,
-        title: c.title,
-        cwd: c.cwd || '',
-        contextPct: c.context?.available ? c.context.pct : null,
-        contextHealth: c.context?.health || null,
-      })),
-      codexSessions: pickers.codexSessions.slice(0, 15).map((c) => ({
-        id: c.id,
-        title: c.title,
-        cwd: c.cwd || '',
-        contextPct: c.context?.available ? c.context.pct : null,
-        contextHealth: c.context?.health || null,
-      })),
-      agyModels: pickers.agyModels,
-      codexModels: pickers.codexModels.slice(0, 8),
       recommendedReviewerDefaults: {
-        agy: { model: pickers.agyModels[0]?.id || 'gemini-4-neon-xhigh' },
+        agy: { model: agyModels[0]?.id || 'gemini-4-neon-xhigh' },
         codex: {
-          model: pickers.codexModels[0]?.slug || 'gpt-6.2-astra',
-          effort: pickers.codexModels[0]?.highestEffort || pickers.codexModels[0]?.defaultEffort || 'ultra',
+          model: codexModels[0]?.slug || 'gpt-6.2-astra',
+          effort: codexModels[0]?.highestEffort || codexModels[0]?.defaultEffort || 'ultra',
         },
         policy:
-          '评审槽位（parallel_review 参与者）默认必须选用最高思考强度：直接照抄上方 recommendedReviewerDefaults 或省略 model/effort；严禁自行填 high / medium / low，除非用户明确要求降档（此时须传 allowLowerReviewerEffort=true）。',
+          '评审槽位默认用最高思考强度（照抄上方或省略）；严禁自行填 high / medium / low，除非用户明确要求降档并传 allowLowerReviewerEffort=true。',
       },
-      recentDocs: pickers.recentDocs,
-      presets: pickers.presets.map((p) => ({ id: p.id, name: p.name, description: p.description })),
-      runs: runs.slice(0, 10).map((r) => serializeRunForModel(r)),
-    };
+      presets: pickersOrLite.presets || listPresetSummaries(),
+      recentDocs: pickersOrLite.recentDocs || [],
+      runs,
+      agyConversations: pickersOrLite.agyConversations || [],
+      codexSessions: pickersOrLite.codexSessions || [],
+      agyModels,
+      codexModels,
+      include: includeList,
+      runId: detailRunId,
+    });
 
     return {
       content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
@@ -416,7 +435,7 @@ server.registerTool(
   {
     title: '动态调整草案或暂停中工作流',
     description:
-      '修改处于 draft / idle / paused_* 状态的工作流工单（严禁修改运行中工单，且不会静默提权历史只读槽位）。必须传 expectedVersion 防止并发覆盖。传入 participants 时，并行评审槽位默认同样会自动拉齐到所选模型系列的最高思考强度（AgY xhigh / Codex ultra 或 max，严禁自行选 high，除非用户明确要求降档并传 allowLowerReviewerEffort=true）；Codex 槽位可按需传 serviceTier（"fast"/"ultrafast"）。',
+      '修改处于 draft / idle / paused_* 状态的工作流工单（严禁修改运行中工单，且不会静默提权历史只读槽位）。必须传 expectedVersion 防止并发覆盖（修改前如需查看完整步骤/槽位明细与最新 version，可先调 review_hub_inspect({ runId })）。传入 participants 时，并行评审槽位默认同样会自动拉齐到所选模型系列的最高思考强度（AgY xhigh / Codex ultra 或 max，严禁自行选 high，除非用户明确要求降档并传 allowLowerReviewerEffort=true）；Codex 槽位可按需传 serviceTier（"fast"/"ultrafast"）。',
     inputSchema: z.object({
       runId: z.string(),
       expectedVersion: z.number().int().min(1).describe('必填乐观并发版本号（从 review_hub_inspect / 上次返回读取）'),
