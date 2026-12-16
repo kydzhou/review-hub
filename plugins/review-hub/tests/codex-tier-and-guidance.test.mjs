@@ -761,3 +761,78 @@ test('attachWindowsJobContainment binds without csc.exe and genuinely kills chil
     try { child.kill(); } catch {}
   }
 });
+
+test('listCodexModels respects live models_cache priority without stale version pinning, presets/store hydrate dynamically, and MCP reminds AI to pick latest models', async () => {
+  const tmp = await makeTempDir('rh-latest-codex-');
+  try {
+    const codexHome = path.join(tmp, 'codex-home');
+    const stateDir = path.join(tmp, 'state');
+    const ws = path.join(tmp, 'ws');
+    await Promise.all([
+      fs.mkdir(codexHome, { recursive: true }),
+      fs.mkdir(ws, { recursive: true }),
+    ]);
+    await fs.writeFile(
+      path.join(codexHome, 'models_cache.json'),
+      JSON.stringify({
+        models: [
+          {
+            slug: 'gpt-6.2-astra',
+            display_name: 'GPT-6.2-Astra',
+            priority: 2,
+            supported_reasoning_levels: [{ effort: 'high' }, { effort: 'ultra' }],
+          },
+          {
+            slug: 'gpt-6.4-astra',
+            display_name: 'GPT-6.4-Astra',
+            priority: 1,
+            supported_reasoning_levels: [{ effort: 'high' }, { effort: 'max' }, { effort: 'ultra' }, { effort: 'persistent' }],
+          },
+        ],
+      }),
+      'utf8',
+    );
+    const rp = createRuntimePaths({ stateDir, codexHomeDir: codexHome, defaultWorkspace: ws, isolated: true });
+    const models = await listCodexModels(rp);
+    assert.equal(models[0].slug, 'gpt-6.4-astra', 'must honor Codex priority=1 instead of hard-pinning gpt-6.2-astra');
+    assert.equal(models[0].highestEffort, 'ultra', 'must select ultra (not persistent) as highest standard review effort');
+    assert.equal(models[1].slug, 'gpt-6.2-astra');
+
+    // Dynamic preset & store hydration uses live discovered top model when omitted, while preserving explicit choices
+    const built = buildPresetWorkflow('design_led_full', {
+      defaultCodexModel: models[0].slug,
+      defaultCodexEffort: models[0].highestEffort,
+    });
+    assert.equal(built.participants.reviewer2.model, 'gpt-6.4-astra');
+
+    const store = new ReviewHubStore(rp);
+    const autoRun = await store.createRun(
+      { title: 'Auto latest', workspacePath: ws, presetId: 'design_led_full' },
+      { defaultCodexModel: models[0].slug, defaultCodexEffort: models[0].highestEffort },
+    );
+    assert.equal(autoRun.participants.reviewer2.model, 'gpt-6.4-astra');
+
+    const explicitRun = await store.createRun(
+      {
+        title: 'Explicit older model preserved',
+        workspacePath: ws,
+        presetId: 'fast_code_review',
+        participants: {
+          implementer: { provider: 'agy', mode: 'new' },
+          reviewer1: { provider: 'agy', mode: 'new' },
+          reviewer2: { provider: 'codex', mode: 'new', model: 'gpt-6.2-astra', effort: 'ultra' },
+        },
+      },
+      { defaultCodexModel: models[0].slug, defaultCodexEffort: models[0].highestEffort },
+    );
+    assert.equal(explicitRun.participants.reviewer2.model, 'gpt-6.2-astra', 'explicitly specified model must not be silently overwritten');
+
+    // MCP schema & inspect prompts must contain zero stale gpt-6.2-astra examples and clearly remind AI to pick latest
+    const mcpSrc = await fs.readFile(path.join(PLUGIN_ROOT, 'scripts', 'mcp-server.mjs'), 'utf8');
+    assert.equal(mcpSrc.includes('gpt-6.2-astra'), false, 'mcp-server.mjs must not hardcode stale gpt-6.2-astra examples');
+    assert.ok(mcpSrc.includes('latestAvailable'), 'review_hub_inspect must expose live latestAvailable models');
+    assert.ok(mcpSrc.includes('模型提醒'), 'propose_workflow must emit a gentle non-blocking tip when a newer Codex model exists');
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});

@@ -457,7 +457,7 @@ export function buildDraftFromPreset(presetId = 'design_led_full', prevDraft = n
           provider: 'codex',
           mode: 'new',
           sessionId: null,
-          model: 'gpt-6.2-astra',
+          model: 'gpt-6.3-astra',
           effort: 'ultra',
           defaultWritePolicy: 'read-only',
         },
@@ -538,7 +538,7 @@ export function applyParticipantField(target, field, value) {
     target._customEffortMode = false;
     if (value === 'codex') {
       const firstCodex = state.pickers?.codexModels?.[0];
-      target.model = firstCodex?.slug || 'gpt-6.2-astra';
+      target.model = firstCodex?.slug || 'gpt-6.3-astra';
       target.effort = firstCodex?.highestEffort || firstCodex?.defaultEffort || 'ultra';
       target.serviceTier = '';
     } else {

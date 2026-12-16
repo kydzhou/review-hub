@@ -456,7 +456,7 @@ export function applyReviewerCompositionPreset(draft, mode, { pickers = null } =
 
   const [agyModel1, agyModel2] = pickDistinctAgyModels(pickers);
   const firstCodex = Array.isArray(pickers?.codexModels) ? pickers.codexModels[0] : null;
-  const codexModel = (typeof firstCodex === 'string' ? firstCodex : firstCodex?.slug) || 'gpt-6.2-astra';
+  const codexModel = (typeof firstCodex === 'string' ? firstCodex : firstCodex?.slug) || 'gpt-6.3-astra';
   const codexEffort =
     (typeof firstCodex === 'object' ? firstCodex?.highestEffort || firstCodex?.defaultEffort : '') || 'ultra';
 
@@ -563,7 +563,7 @@ export function addReviewerToDraft(draft, { provider = 'agy', pickers = null } =
   const pid = `reviewer${num}`;
   const [agyModel1, agyModel2] = pickDistinctAgyModels(pickers);
   const firstCodex = Array.isArray(pickers?.codexModels) ? pickers.codexModels[0] : null;
-  const codexModel = (typeof firstCodex === 'string' ? firstCodex : firstCodex?.slug) || 'gpt-6.2-astra';
+  const codexModel = (typeof firstCodex === 'string' ? firstCodex : firstCodex?.slug) || 'gpt-6.3-astra';
   const codexEffort =
     (typeof firstCodex === 'object' ? firstCodex?.highestEffort || firstCodex?.defaultEffort : '') || 'ultra';
   const isCodex = provider === 'codex';

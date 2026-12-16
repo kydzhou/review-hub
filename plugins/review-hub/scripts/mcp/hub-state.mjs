@@ -183,7 +183,11 @@ export function createHubStateHelpers({ pluginRoot, rp, store }) {
       agyModels,
       codexModels,
       recentDocs,
-      presets: listPresetSummaries(),
+      presets: listPresetSummaries({
+        defaultAgyModel: agyModels[0]?.id || '',
+        defaultCodexModel: codexModels[0]?.slug || '',
+        defaultCodexEffort: codexModels[0]?.highestEffort || codexModels[0]?.defaultEffort || '',
+      }),
     };
   }
 

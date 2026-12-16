@@ -254,9 +254,13 @@ export function buildInspectPayload({
     riskTierPolicy:
       '三档选型：①【高危重审】riskAssessment.tier==="high"或涉及共享状态/存读档/权限安全/核心引擎→必选双盲预设(design_led_full/d_triage_code_review)；②【中档双审】设计已定仅需代码双审→选design_ready_impl/fast_code_review；③【常规轻量】局部UI/独立小功能/文案配置/单点修复→必选单AgY快审(impl_quick_review/quick_single_review，0 Codex上限2轮)，严禁小活儿惯性开8步design_led_full；rationale开头须标明档位及理由。',
     recommendedReviewerDefaults: recommendedReviewerDefaults || {
-      agy: { model: 'gemini-4-neon-xhigh' },
-      codex: { model: 'gpt-6.2-astra', effort: 'ultra' },
-      policy: '评审槽位默认用最高思考强度（照抄上方或省略）；严禁自行填 high / medium / low，除非用户要求降档并传 allowLowerReviewerEffort=true。',
+      agy: { model: agyModels?.[0]?.id || 'gemini-4-neon-xhigh' },
+      codex: {
+        model: codexModels?.[0]?.slug || 'gpt-6.3-astra',
+        effort: codexModels?.[0]?.highestEffort || codexModels?.[0]?.defaultEffort || 'ultra',
+      },
+      policy:
+        '严禁凭旧记忆硬写过时版本号！请优先省略 model/effort（由总控台自动采用上方最新可用模型）或直接选用最新型号；评审槽位严禁自行填 high / medium / low，除非用户要求降档并传 allowLowerReviewerEffort=true。',
     },
     recentDocs: compactDocs,
     presets: compactPresets,

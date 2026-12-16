@@ -56,7 +56,7 @@ const INVARIANTS_PARAM_DESC =
   '③ 严禁把验收/测试命令清单（如 npm/pytest/跑测）、文档同步任务清单或零散功能/排期细目塞进不变量（这些应放在 goal、设计文档或阶段 instructions 中）。';
 
 const PARTICIPANTS_PARAM_DESC =
-  '参与槽位映射（省略则沿用模板默认）。并行评审槽位默认必须使用最高思考强度（AgY 如 gemini-4-neon-xhigh，Codex 如 ultra/max；严禁自行选用 high/medium/low），或直接省略 model/effort 由总控台自动选最高档；Codex 槽位可按需传 serviceTier（"fast" / "ultrafast"）控制单个对话速度。';
+  '参与槽位映射（省略则沿用模板最新默认）。请以 review_hub_inspect 返回的当前最新可用模型为准（严禁凭旧记忆硬写过时版本号），并行评审槽位默认必须使用最高思考强度（AgY xhigh / Codex ultra 或 max；严禁自行选用 high/medium/low），或直接省略 model/effort 由总控台自动采用最新旗舰最高档；Codex 槽位可按需传 serviceTier（"fast" / "ultrafast"）控制单个对话速度。';
 
 const ALLOW_LOWER_REVIEWER_EFFORT_DESC =
   '默认 false：总控台自动把并行评审槽位拉齐至最高思考强度（AgY xhigh / Codex ultra 或 max）；仅当用户明确要求使用轻量或非最高思考强度评审时才传 true。';
@@ -88,7 +88,7 @@ const participantSchema = z.object({
     .string()
     .optional()
     .describe(
-      '模型 ID。评审槽位（parallel_review 参与者）严禁选 *-high / *-medium / pro / flash 等非最高思考强度模型，默认必须直接采用 review_hub_inspect.recommendedReviewerDefaults 的最高档（如 AgY 选 gemini-4-neon-xhigh，Codex 选 gpt-6.2-astra），或直接省略由总控台自动选最高档',
+      '模型 ID。严禁凭旧记忆硬写过时版本号！请优先省略（由总控台自动采用当前本机最新可用模型），或直接选用 review_hub_inspect.recommendedReviewerDefaults / latestAvailable 中的最新可用模型；评审槽位（parallel_review 参与者）严禁选 *-high / *-medium / pro / flash 等非最高思考强度模型',
     ),
   effort: z
     .string()
@@ -260,7 +260,11 @@ server.registerTool(
             agyModels,
             codexModels,
             recentDocs,
-            presets: listPresetSummaries(),
+            presets: listPresetSummaries({
+              defaultAgyModel: agyModels[0]?.id || '',
+              defaultCodexModel: codexModels[0]?.slug || '',
+              defaultCodexEffort: codexModels[0]?.highestEffort || codexModels[0]?.defaultEffort || '',
+            }),
           })),
       store.listRuns(),
       ws ? analyzeWorkspaceImpact(ws).catch(() => null) : Promise.resolve(null),
@@ -280,13 +284,25 @@ server.registerTool(
       recommendedReviewerDefaults: {
         agy: { model: agyModels[0]?.id || 'gemini-4-neon-xhigh' },
         codex: {
-          model: codexModels[0]?.slug || 'gpt-6.2-astra',
+          model: codexModels[0]?.slug || 'gpt-6.3-astra',
           effort: codexModels[0]?.highestEffort || codexModels[0]?.defaultEffort || 'ultra',
         },
+        latestAvailable: {
+          agy: agyModels.slice(0, 4).map((m) => m.id).filter(Boolean),
+          codex: codexModels
+            .slice(0, 4)
+            .map((m) => `${m.slug}(${m.highestEffort || m.defaultEffort || 'ultra'})`),
+        },
         policy:
-          '评审槽位默认用最高思考强度（照抄上方或省略）；严禁自行填 high / medium / low，除非用户明确要求降档并传 allowLowerReviewerEffort=true。',
+          '不要凭旧记忆写死过时模型版本号！请优先省略 model/effort（由总控台自动采用上方本机最新可用模型），或直接从 recommendedReviewerDefaults / latestAvailable 中选用最新型号；评审槽位严禁自行填 high / medium / low，除非用户明确要求降档并传 allowLowerReviewerEffort=true。',
       },
-      presets: pickersOrLite.presets || listPresetSummaries(),
+      presets:
+        pickersOrLite.presets ||
+        listPresetSummaries({
+          defaultAgyModel: agyModels[0]?.id || '',
+          defaultCodexModel: codexModels[0]?.slug || '',
+          defaultCodexEffort: codexModels[0]?.highestEffort || codexModels[0]?.defaultEffort || '',
+        }),
       recentDocs: pickersOrLite.recentDocs || [],
       runs,
       agyConversations: pickersOrLite.agyConversations || [],
@@ -364,15 +380,22 @@ server.registerTool(
       effectiveStepsInput = loopEnforced.steps;
       upgradedMaxLoops = loopEnforced.upgraded;
     }
+    const [agyModels, codexModels] = await Promise.all([
+      listAgyModels(rp).catch(() => []),
+      listCodexModels(rp).catch(() => []),
+    ]);
+    const defaultAgyModel = agyModels[0]?.id || '';
+    const defaultCodexModel = codexModels[0]?.slug || '';
+    const defaultCodexEffort = codexModels[0]?.highestEffort || codexModels[0]?.defaultEffort || '';
     if (args.participants && args.allowLowerReviewerEffort !== true) {
-      const [agyModels, codexModels] = await Promise.all([
-        listAgyModels(rp).catch(() => []),
-        listCodexModels(rp).catch(() => []),
-      ]);
       const effectiveSteps =
         Array.isArray(effectiveStepsInput) && effectiveStepsInput.length > 0
           ? effectiveStepsInput
-          : buildPresetWorkflow(args.presetId || 'design_led_full').steps;
+          : buildPresetWorkflow(args.presetId || 'design_led_full', {
+              defaultAgyModel,
+              defaultCodexModel,
+              defaultCodexEffort,
+            }).steps;
       const enforced = enforceHighestReviewerThinking(args.participants, effectiveSteps, {
         agyModels,
         codexModels,
@@ -398,12 +421,31 @@ server.registerTool(
         createdBy: 'agent',
         invariantsLocked: args.invariantsLocked ?? Boolean(args.invariants?.length),
       },
-      { currentConversationId, currentConversationWorkspace },
+      {
+        currentConversationId,
+        currentConversationWorkspace,
+        defaultAgyModel,
+        defaultCodexModel,
+        defaultCodexEffort,
+      },
     );
     const modelProj = serializeRunForModel(run);
+    const olderCodexSlots = defaultCodexModel
+      ? Object.values(run.participants || {})
+          .filter((ep) => ep?.provider === 'codex' && ep.model && ep.model !== defaultCodexModel)
+          .map((ep) => `${ep.label || ep.id}（${ep.model}）`)
+      : [];
+    const newerCodexModelTip =
+      olderCodexSlots.length > 0
+        ? [
+            '',
+            `💡 模型提醒：当前本机 Codex 最新推荐模型为 ${defaultCodexModel}，本草案中的 ${olderCodexSlots.join('、')} 选用的是其他/旧版型号（已尊重显式指定，未强制改写）；如需改用最新模型，可用 review_hub_update_workflow 或在总控台下拉框切换。`,
+          ]
+        : [];
     const upgradedNotes = [
       ...formatReviewerThinkingUpgradeNotes(upgradedReviewers),
       ...formatReviewMaxLoopsUpgradeNotes(upgradedMaxLoops),
+      ...newerCodexModelTip,
     ];
     const readonlyPrimaryWarn = hasLegacyReadonlyPrimarySlots(run)
       ? [

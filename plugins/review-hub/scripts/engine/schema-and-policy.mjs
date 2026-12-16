@@ -158,7 +158,7 @@ export function enforceHighestReviewerThinking(
     if (provider === 'codex') {
       const beforeModel = String(ep.model || '').trim();
       const beforeEffort = String(ep.effort || '').trim();
-      const targetSlug = beforeModel || codexList[0]?.slug || 'gpt-6.2-astra';
+      const targetSlug = beforeModel || codexList[0]?.slug || 'gpt-6.3-astra';
       const meta = codexBySlug.get(targetSlug) || null;
       const targetEffort = pickHighestCodexEffort(meta?.efforts || []);
       ep.model = targetSlug;
@@ -194,7 +194,13 @@ export function enforceHighestReviewerThinking(
 export function normalizeParticipant(
   id,
   raw = {},
-  { currentConversationId = null, spawnedSessions = null } = {},
+  {
+    currentConversationId = null,
+    spawnedSessions = null,
+    defaultAgyModel = '',
+    defaultCodexModel = '',
+    defaultCodexEffort = '',
+  } = {},
 ) {
   const cleanId = String(id || raw.id || 'slot').trim().replace(/[^a-zA-Z0-9_-]/g, '_');
   const provider = raw.provider === 'codex' ? 'codex' : 'agy';
@@ -203,8 +209,11 @@ export function normalizeParticipant(
     sessionId = provider === 'agy' && currentConversationId ? currentConversationId : null;
   }
   const mode = sessionId ? 'existing' : raw.mode === 'existing' ? 'existing' : 'new';
-  const defaultModel = provider === 'codex' ? 'gpt-6.2-astra' : 'gemini-4-neon-xhigh';
-  const defaultEffort = provider === 'codex' ? 'ultra' : '';
+  const defaultModel =
+    provider === 'codex'
+      ? String(defaultCodexModel || '').trim() || 'gpt-6.3-astra'
+      : String(defaultAgyModel || '').trim() || 'gemini-4-neon-xhigh';
+  const defaultEffort = provider === 'codex' ? String(defaultCodexEffort || '').trim() || 'ultra' : '';
   const defaultWritePolicy =
     raw.defaultWritePolicy === 'workspace-write' || raw.defaultWritePolicy === 'read-only'
       ? raw.defaultWritePolicy

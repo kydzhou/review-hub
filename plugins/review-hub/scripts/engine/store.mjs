@@ -643,7 +643,16 @@ export class ReviewHubStore {
     return res;
   }
 
-  async createRun(input, { currentConversationId = null, currentConversationWorkspace = undefined } = {}) {
+  async createRun(
+    input,
+    {
+      currentConversationId = null,
+      currentConversationWorkspace = undefined,
+      defaultAgyModel = '',
+      defaultCodexModel = '',
+      defaultCodexEffort = '',
+    } = {},
+  ) {
     const id = `rh-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${crypto.randomBytes(3).toString('hex')}`;
     // Single authoritative host-conversation workspace resolution (R2-6):
     // NEVER treat global `defaultWorkspace` as the host conversation's workspace!
@@ -669,7 +678,12 @@ export class ReviewHubStore {
     let rawSteps = input.steps;
     let template = input.template;
     const presetId = input.presetId || 'design_led_full';
-    const builtPreset = buildPresetWorkflow(presetId, { currentAgyId: autoBindHostConvId });
+    const builtPreset = buildPresetWorkflow(presetId, {
+      currentAgyId: autoBindHostConvId,
+      defaultAgyModel,
+      defaultCodexModel,
+      defaultCodexEffort,
+    });
 
     if (!rawParticipants || !Array.isArray(rawSteps) || rawSteps.length === 0) {
       if (!rawParticipants) rawParticipants = builtPreset.participants;
@@ -680,7 +694,12 @@ export class ReviewHubStore {
     const participants = {};
     for (const [pid, rawP] of Object.entries(rawParticipants || {})) {
       if (!rawP) continue;
-      const norm = normalizeParticipant(pid, rawP, { currentConversationId: explicitSelfConvId });
+      const norm = normalizeParticipant(pid, rawP, {
+        currentConversationId: explicitSelfConvId,
+        defaultAgyModel,
+        defaultCodexModel,
+        defaultCodexEffort,
+      });
       participants[norm.id] = norm;
     }
 

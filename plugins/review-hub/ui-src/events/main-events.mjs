@@ -587,7 +587,7 @@ export function bindMainScreenEvents(byId, run) {
       provider: 'codex',
       mode: 'new',
       sessionId: null,
-      model: state.pickers?.codexModels?.[0]?.slug || 'gpt-6.2-astra',
+      model: state.pickers?.codexModels?.[0]?.slug || 'gpt-6.3-astra',
       effort: state.pickers?.codexModels?.[0]?.highestEffort || 'ultra',
       serviceTier: '',
       defaultWritePolicy: 'read-only',

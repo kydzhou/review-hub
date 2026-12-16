@@ -45,6 +45,18 @@ export const LEGACY_V1_MIGRATION_POLICIES = {
   },
 };
 
+const DEFAULT_FALLBACK_AGY_MODEL = 'gemini-4-neon-xhigh';
+const DEFAULT_FALLBACK_CODEX_MODEL = 'gpt-6.3-astra';
+const DEFAULT_FALLBACK_CODEX_EFFORT = 'ultra';
+
+function resolvePresetDefaults(opts = {}) {
+  return {
+    agyModel: String(opts?.defaultAgyModel || '').trim() || DEFAULT_FALLBACK_AGY_MODEL,
+    codexModel: String(opts?.defaultCodexModel || '').trim() || DEFAULT_FALLBACK_CODEX_MODEL,
+    codexEffort: String(opts?.defaultCodexEffort || '').trim() || DEFAULT_FALLBACK_CODEX_EFFORT,
+  };
+}
+
 export const PRESET_DEFINITIONS = {
   design_led_full: {
     id: 'design_led_full',
@@ -55,7 +67,9 @@ export const PRESET_DEFINITIONS = {
     defaultContextWarnPct: 70,
     defaultReviewerAutoRotatePct: 0,
     defaultImplementerAutoRotatePct: 0,
-    buildParticipants({ currentAgyId = null } = {}) {
+    buildParticipants(opts = {}) {
+      const { currentAgyId = null } = opts;
+      const { agyModel, codexModel, codexEffort } = resolvePresetDefaults(opts);
       return {
         designer: {
           id: 'designer',
@@ -64,7 +78,7 @@ export const PRESET_DEFINITIONS = {
           mode: currentAgyId ? 'existing' : 'new',
           sessionId: currentAgyId || null,
           title: '',
-          model: 'gemini-4-neon-xhigh',
+          model: agyModel,
           effort: '',
           defaultWritePolicy: 'workspace-write',
         },
@@ -75,7 +89,7 @@ export const PRESET_DEFINITIONS = {
           mode: 'new',
           sessionId: null,
           title: '',
-          model: 'gemini-4-neon-xhigh',
+          model: agyModel,
           effort: '',
           defaultWritePolicy: 'workspace-write',
         },
@@ -86,7 +100,7 @@ export const PRESET_DEFINITIONS = {
           mode: 'new',
           sessionId: null,
           title: '',
-          model: 'gemini-4-neon-xhigh',
+          model: agyModel,
           effort: '',
           defaultWritePolicy: 'read-only',
         },
@@ -97,8 +111,8 @@ export const PRESET_DEFINITIONS = {
           mode: 'new',
           sessionId: null,
           title: '',
-          model: 'gpt-6.2-astra',
-          effort: 'ultra',
+          model: codexModel,
+          effort: codexEffort,
           defaultWritePolicy: 'read-only',
         },
       };
@@ -256,8 +270,8 @@ export const PRESET_DEFINITIONS = {
     defaultContextWarnPct: 70,
     defaultReviewerAutoRotatePct: 0,
     defaultImplementerAutoRotatePct: 0,
-    buildParticipants({ currentAgyId = null } = {}) {
-      return PRESET_DEFINITIONS.design_led_full.buildParticipants({ currentAgyId });
+    buildParticipants(opts = {}) {
+      return PRESET_DEFINITIONS.design_led_full.buildParticipants(opts);
     },
     buildSteps() {
       const full = PRESET_DEFINITIONS.design_led_full.buildSteps();
@@ -273,9 +287,9 @@ export const PRESET_DEFINITIONS = {
     defaultContextWarnPct: 70,
     defaultReviewerAutoRotatePct: 0,
     defaultImplementerAutoRotatePct: 0,
-    buildParticipants({ currentAgyId = null } = {}) {
+    buildParticipants(opts = {}) {
       // Honest permission model: D & A are both workspace-write; only reviewers are read-only
-      return PRESET_DEFINITIONS.design_led_full.buildParticipants({ currentAgyId });
+      return PRESET_DEFINITIONS.design_led_full.buildParticipants(opts);
     },
     buildSteps() {
       const full = PRESET_DEFINITIONS.design_led_full.buildSteps();
@@ -291,7 +305,9 @@ export const PRESET_DEFINITIONS = {
     defaultContextWarnPct: 65,
     defaultReviewerAutoRotatePct: 0,
     defaultImplementerAutoRotatePct: 0,
-    buildParticipants({ currentAgyId = null } = {}) {
+    buildParticipants(opts = {}) {
+      const { currentAgyId = null } = opts;
+      const { agyModel, codexModel, codexEffort } = resolvePresetDefaults(opts);
       return {
         implementer: {
           id: 'implementer',
@@ -300,7 +316,7 @@ export const PRESET_DEFINITIONS = {
           mode: currentAgyId ? 'existing' : 'new',
           sessionId: currentAgyId || null,
           title: '',
-          model: 'gemini-4-neon-xhigh',
+          model: agyModel,
           effort: '',
           defaultWritePolicy: 'workspace-write',
         },
@@ -311,7 +327,7 @@ export const PRESET_DEFINITIONS = {
           mode: 'new',
           sessionId: null,
           title: '',
-          model: 'gemini-4-neon-xhigh',
+          model: agyModel,
           effort: '',
           defaultWritePolicy: 'read-only',
         },
@@ -322,8 +338,8 @@ export const PRESET_DEFINITIONS = {
           mode: 'new',
           sessionId: null,
           title: '',
-          model: 'gpt-6.2-astra',
-          effort: 'ultra',
+          model: codexModel,
+          effort: codexEffort,
           defaultWritePolicy: 'read-only',
         },
       };
@@ -394,8 +410,8 @@ export const PRESET_DEFINITIONS = {
     defaultContextWarnPct: 65,
     defaultReviewerAutoRotatePct: 0,
     defaultImplementerAutoRotatePct: 0,
-    buildParticipants({ currentAgyId = null } = {}) {
-      return PRESET_DEFINITIONS.quick_single_review.buildParticipants({ currentAgyId });
+    buildParticipants(opts = {}) {
+      return PRESET_DEFINITIONS.quick_single_review.buildParticipants(opts);
     },
     buildSteps() {
       return [
@@ -431,7 +447,9 @@ export const PRESET_DEFINITIONS = {
     defaultContextWarnPct: 65,
     defaultReviewerAutoRotatePct: 0,
     defaultImplementerAutoRotatePct: 0,
-    buildParticipants({ currentAgyId = null } = {}) {
+    buildParticipants(opts = {}) {
+      const { currentAgyId = null } = opts;
+      const { agyModel } = resolvePresetDefaults(opts);
       return {
         implementer: {
           id: 'implementer',
@@ -440,7 +458,7 @@ export const PRESET_DEFINITIONS = {
           mode: currentAgyId ? 'existing' : 'new',
           sessionId: currentAgyId || null,
           title: '',
-          model: 'gemini-4-neon-xhigh',
+          model: agyModel,
           effort: '',
           defaultWritePolicy: 'workspace-write',
         },
@@ -451,7 +469,7 @@ export const PRESET_DEFINITIONS = {
           mode: 'new',
           sessionId: null,
           title: '',
-          model: 'gemini-4-neon-xhigh',
+          model: agyModel,
           effort: '',
           defaultWritePolicy: 'read-only',
         },
@@ -524,7 +542,9 @@ export const PRESET_DEFINITIONS = {
     defaultContextWarnPct: 70,
     defaultReviewerAutoRotatePct: 0,
     defaultImplementerAutoRotatePct: 0,
-    buildParticipants({ currentAgyId = null } = {}) {
+    buildParticipants(opts = {}) {
+      const { currentAgyId = null } = opts;
+      const { agyModel, codexModel, codexEffort } = resolvePresetDefaults(opts);
       return {
         owner: {
           id: 'owner',
@@ -533,7 +553,7 @@ export const PRESET_DEFINITIONS = {
           mode: currentAgyId ? 'existing' : 'new',
           sessionId: currentAgyId || null,
           title: '',
-          model: 'gemini-4-neon-xhigh',
+          model: agyModel,
           effort: '',
           defaultWritePolicy: 'workspace-write',
         },
@@ -544,7 +564,7 @@ export const PRESET_DEFINITIONS = {
           mode: 'new',
           sessionId: null,
           title: '',
-          model: 'gemini-4-neon-xhigh',
+          model: agyModel,
           effort: '',
           defaultWritePolicy: 'read-only',
         },
@@ -555,8 +575,8 @@ export const PRESET_DEFINITIONS = {
           mode: 'new',
           sessionId: null,
           title: '',
-          model: 'gpt-6.2-astra',
-          effort: 'ultra',
+          model: codexModel,
+          effort: codexEffort,
           defaultWritePolicy: 'read-only',
         },
       };
@@ -627,7 +647,9 @@ export const PRESET_DEFINITIONS = {
     defaultContextWarnPct: 70,
     defaultReviewerAutoRotatePct: 0,
     defaultImplementerAutoRotatePct: 0,
-    buildParticipants({ currentAgyId = null } = {}) {
+    buildParticipants(opts = {}) {
+      const { currentAgyId = null } = opts;
+      const { agyModel, codexModel, codexEffort } = resolvePresetDefaults(opts);
       return {
         designer: {
           id: 'designer',
@@ -636,7 +658,7 @@ export const PRESET_DEFINITIONS = {
           mode: currentAgyId ? 'existing' : 'new',
           sessionId: currentAgyId || null,
           title: '',
-          model: 'gemini-4-neon-xhigh',
+          model: agyModel,
           effort: '',
           defaultWritePolicy: 'workspace-write',
         },
@@ -647,7 +669,7 @@ export const PRESET_DEFINITIONS = {
           mode: 'new',
           sessionId: null,
           title: '',
-          model: 'gemini-4-neon-xhigh',
+          model: agyModel,
           effort: '',
           defaultWritePolicy: 'workspace-write',
         },
@@ -658,7 +680,7 @@ export const PRESET_DEFINITIONS = {
           mode: 'new',
           sessionId: null,
           title: '',
-          model: 'gemini-4-neon-xhigh',
+          model: agyModel,
           effort: '',
           defaultWritePolicy: 'read-only',
         },
@@ -669,8 +691,8 @@ export const PRESET_DEFINITIONS = {
           mode: 'new',
           sessionId: null,
           title: '',
-          model: 'gpt-6.2-astra',
-          effort: 'ultra',
+          model: codexModel,
+          effort: codexEffort,
           defaultWritePolicy: 'read-only',
         },
       };
@@ -824,7 +846,7 @@ export const PRESET_DEFINITIONS = {
   },
 };
 
-export function listPresetSummaries() {
+export function listPresetSummaries(opts = {}) {
   return Object.values(PRESET_DEFINITIONS).map((p) => ({
     id: p.id,
     name: p.name,
@@ -833,7 +855,7 @@ export function listPresetSummaries() {
     defaultContextWarnPct: p.defaultContextWarnPct || 70,
     defaultReviewerAutoRotatePct: p.defaultReviewerAutoRotatePct ?? 0,
     defaultImplementerAutoRotatePct: p.defaultImplementerAutoRotatePct ?? 0,
-    participants: p.buildParticipants(),
+    participants: p.buildParticipants(opts),
     steps: p.buildSteps(),
   }));
 }

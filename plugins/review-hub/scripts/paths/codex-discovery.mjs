@@ -418,9 +418,9 @@ export function pickHighestCodexEffort(efforts = []) {
 export async function listCodexModels(runtimePaths = DEFAULT_RUNTIME_PATHS) {
   const rp = resolveRuntimePaths(runtimePaths);
   const fallback = [
+    { slug: 'gpt-6.3-astra', display: 'GPT-6.3-Astra', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], highestEffort: 'ultra', defaultEffort: 'ultra', serviceTiers: DEFAULT_CODEX_SERVICE_TIERS.map((t) => ({ ...t })) },
     { slug: 'gpt-6.2-astra', display: 'GPT-6.2-Astra', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], highestEffort: 'ultra', defaultEffort: 'ultra', serviceTiers: DEFAULT_CODEX_SERVICE_TIERS.map((t) => ({ ...t })) },
     { slug: 'gpt-6.2-sol', display: 'GPT-6.2-Sol', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], highestEffort: 'ultra', defaultEffort: 'ultra', serviceTiers: DEFAULT_CODEX_SERVICE_TIERS.map((t) => ({ ...t })) },
-    { slug: 'gpt-6-astra', display: 'GPT-6-Astra', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], highestEffort: 'ultra', defaultEffort: 'ultra', serviceTiers: DEFAULT_CODEX_SERVICE_TIERS.map((t) => ({ ...t })) },
   ];
   const [cached, settings] = await Promise.all([
     readJsonSafe(rp.codexModelsCachePath, null),
@@ -436,7 +436,8 @@ export async function listCodexModels(runtimePaths = DEFAULT_RUNTIME_PATHS) {
 
   const out = [];
   const seen = new Set();
-  for (const m of rawList) {
+  for (let idx = 0; idx < rawList.length; idx += 1) {
+    const m = rawList[idx];
     const slug = m?.slug || m?.id;
     if (!slug || seen.has(slug)) continue;
     if (m.visibility === 'hide' || m.hidden === true) continue;
@@ -446,6 +447,7 @@ export async function listCodexModels(runtimePaths = DEFAULT_RUNTIME_PATHS) {
       : ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
     const mergedEfforts = Array.from(new Set([...(efforts.length ? efforts : ['low', 'medium', 'high', 'ultra']), ...customEfforts]));
     const highestEffort = pickHighestCodexEffort(mergedEfforts);
+    const priority = typeof m.priority === 'number' && Number.isFinite(m.priority) ? m.priority : Number.POSITIVE_INFINITY;
     out.push({
       slug,
       display: m.display_name || m.name || slug,
@@ -453,9 +455,14 @@ export async function listCodexModels(runtimePaths = DEFAULT_RUNTIME_PATHS) {
       highestEffort,
       defaultEffort: highestEffort,
       serviceTiers: extractCodexServiceTiers(m),
+      _priority: priority,
+      _order: idx,
     });
   }
-  const baseList = out.length ? out : fallback;
+  // Honor Codex CLI's own `priority` order (latest official flagship first) without hardcoding any model version!
+  out.sort((a, b) => (a._priority !== b._priority ? a._priority - b._priority : a._order - b._order));
+  const cleanOut = out.map(({ _priority, _order, ...rest }) => rest);
+  const baseList = cleanOut.length ? cleanOut : fallback;
   for (const b of baseList) seen.add(b.slug);
 
   for (const cm of customModels) {
@@ -475,6 +482,5 @@ export async function listCodexModels(runtimePaths = DEFAULT_RUNTIME_PATHS) {
     }
   }
 
-  baseList.sort((a, b) => (a.slug === 'gpt-6.2-astra' ? -1 : b.slug === 'gpt-6.2-astra' ? 1 : 0));
   return baseList;
 }

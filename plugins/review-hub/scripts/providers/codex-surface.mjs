@@ -9,6 +9,7 @@ import {
   normalizeWorkspacePath,
   isAbsoluteWorkspacePath,
   normalizeCodexServiceTier,
+  listCodexModels,
 } from '../paths.mjs';
 import {
   execFileAsync,
@@ -441,7 +442,11 @@ export async function resolveCodexTurnOptions(
 ) {
   const rp = resolveRuntimePaths(runtimePaths);
   const isWritable = effectiveWritePolicy === 'workspace-write';
-  const model = endpoint?.model || 'gpt-6.2-astra';
+  let model = String(endpoint?.model || '').trim();
+  if (!model) {
+    const discovered = await listCodexModels(rp).catch(() => []);
+    model = discovered[0]?.slug || 'gpt-6.3-astra';
+  }
   const effort = endpoint?.effort || 'ultra';
   const serviceTier = normalizeCodexServiceTier(endpoint?.serviceTier);
   const explicitWs = isAbsoluteWorkspacePath(workspacePath || '') ? normalizeWorkspacePath(workspacePath) : '';
