@@ -26,9 +26,26 @@ const NON_BACKGROUND_TOOLS = new Set([
 const BG_START_LINE_RE = /^Tool is running as a background task with task id:\s*([A-Za-z0-9_./:-]+)\s*$/gm;
 const BG_SENDER_RE = /\bsender=([A-Za-z0-9_./:-]+)/i;
 const BG_TASK_ID_RE = /\bTask id\s+"([A-Za-z0-9_./:-]+)"/i;
-const BG_TERMINAL_RE = /\b(?:finished|exited|completed|failed|stopped|killed|terminated|cancelled|succeeded|done)\b|Command exited with code\s+-?\d+/i;
+const BG_TERMINAL_RE = /\b(?:finished|exited|completed|failed|stopped|killed|terminated|cancell?ed|succeeded|done)\b|Command exited with code\s+-?\d+/i;
 const BG_PROGRESS_ONLY_RE = /\b(?:still running|in progress|running|progress)\b|\b\d{1,3}%/i;
 const FILE_READ_ENVELOPE_RE = /^(?:Created At:[^\n]*\nCompleted At:[^\n]*\n)?(?:Showing lines \d|Partial read \(lines )/i;
+const TIMER_DESC_LINE_RE = /^Task Description:\s*Timer:/im;
+const MANAGE_TASK_TERMINAL_STATUS_RE = /^(?:DONE|COMPLETED|FINISHED|FAILED|ERROR|EXITED|CANCELL?ED|KILLED|STOPPED|TERMINATED)$/i;
+const MANAGE_TASK_HEADER_CUT_RE = /\r?\n\s*(?:Log output|Output|Stdout|Stderr|Log)\s*:/i;
+
+function unquoteTranscriptArg(raw) {
+  if (raw === null || raw === undefined) return '';
+  let s = String(raw).trim();
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    try {
+      const parsed = JSON.parse(s);
+      return typeof parsed === 'string' ? parsed.trim() : String(parsed).trim();
+    } catch {
+      return s.slice(1, -1).trim();
+    }
+  }
+  return s;
+}
 
 function escapeRegexLiteral(s) {
   return String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -156,6 +173,12 @@ export function formatSafeAgyToolActivity(toolCalls = []) {
   if (name === 'run_command') {
     return { key: 'run_command', actionKind: 'run_cmd', targetFile: '', lineRange: '', count, label: '执行命令核查' };
   }
+  if (name === 'schedule') {
+    return { key: 'schedule', actionKind: 'waiting_bg', targetFile: '', lineRange: '', count, label: '设置定时等待' };
+  }
+  if (name === 'manage_task') {
+    return { key: 'manage_task', actionKind: 'tool_generic', targetFile: '', lineRange: '', count, label: '核查后台任务' };
+  }
   if (name === 'invoke_subagent' || name === 'run_workflow') {
     return { key: name, actionKind: 'subagent', targetFile: '', lineRange: '', count, label: '派发子任务核查' };
   }
@@ -172,6 +195,12 @@ export function analyzeAgyTranscriptTurn(
 ) {
   const pending = new Set(Array.isArray(knownPendingTaskIds) ? knownPendingTaskIds.filter(Boolean) : []);
   const pendingStartSteps = new Map();
+  const oneShotTimers = new Map();
+  const clearPendingTask = (tid) => {
+    pending.delete(tid);
+    pendingStartSteps.delete(tid);
+    oneShotTimers.delete(tid);
+  };
   let latestReply = null;
   let latestStepIndex = afterStepIndex;
   let latestActionStepIndex = afterStepIndex;
@@ -243,11 +272,16 @@ export function analyzeAgyTranscriptTurn(
       expectedToolQueue.length = 0;
     } else if (obj.type === 'PLANNER_RESPONSE' && Array.isArray(obj.tool_calls) && obj.tool_calls.length > 0) {
       for (const tc of obj.tool_calls) {
-        expectedToolQueue.push(String(tc?.name || '').trim());
+        expectedToolQueue.push({
+          name: String(tc?.name || '').trim(),
+          args: tc?.args && typeof tc.args === 'object' ? tc.args : {},
+        });
       }
     }
 
-    const pairedToolName = obj.type === 'GENERIC' ? (expectedToolQueue.shift() || '') : '';
+    const pairedTool = obj.type === 'GENERIC' ? (expectedToolQueue.shift() || null) : null;
+    const pairedToolName = pairedTool?.name || '';
+    const pairedToolArgs = pairedTool?.args || {};
 
     if (stepIdx <= afterStepIndex) continue;
     if (stepIdx > latestStepIndex) latestStepIndex = stepIdx;
@@ -287,24 +321,72 @@ export function analyzeAgyTranscriptTurn(
           (!pairedToolName || BACKGROUND_CAPABLE_TOOLS.has(pairedToolName));
 
         if (canStartBg) {
+          const isOneShotSchedule = pairedToolName === 'schedule'
+            ? Boolean(unquoteTranscriptArg(pairedToolArgs.DurationSeconds)) &&
+              !unquoteTranscriptArg(pairedToolArgs.CronExpression) &&
+              unquoteTranscriptArg(pairedToolArgs.IsDaemon).toLowerCase() !== 'true'
+            : !pairedToolName && TIMER_DESC_LINE_RE.test(content);
+          const timerCondition = isOneShotSchedule && pairedToolName === 'schedule'
+            ? unquoteTranscriptArg(pairedToolArgs.TimerCondition) || 'never'
+            : 'never';
           BG_START_LINE_RE.lastIndex = 0;
           let m;
           while ((m = BG_START_LINE_RE.exec(content)) !== null) {
             if (m[1]) {
               pending.add(m[1]);
               pendingStartSteps.set(m[1], stepIdx);
+              if (isOneShotSchedule) {
+                oneShotTimers.set(m[1], { condition: timerCondition });
+              }
+            }
+          }
+        }
+
+        // Authoritative `manage_task` truth reconciliation (`list` / `status` / `kill`)
+        if (!isExplicitNonBg && pairedToolName === 'manage_task') {
+          const manageAction = unquoteTranscriptArg(pairedToolArgs.Action).toLowerCase();
+          if (manageAction === 'list' || !manageAction) {
+            if (/^No background tasks are currently running\.?$/im.test(content)) {
+              pending.clear();
+              pendingStartSteps.clear();
+              oneShotTimers.clear();
+            } else {
+              const listMatch = content.match(/You have \d+ background task\(s\) currently running:\s*(\[[\s\S]*\])/i);
+              if (listMatch?.[1]) {
+                try {
+                  const arr = JSON.parse(listMatch[1]);
+                  if (Array.isArray(arr) && arr.every((x) => x && typeof x.taskId === 'string')) {
+                    const liveIds = new Set(arr.map((x) => x.taskId.trim()).filter(Boolean));
+                    for (const tid of Array.from(pending)) {
+                      if (!liveIds.has(tid)) clearPendingTask(tid);
+                    }
+                  }
+                } catch { /* ignore malformed JSON */ }
+              }
+            }
+          }
+          if (manageAction === 'status' || !manageAction) {
+            const cut = MANAGE_TASK_HEADER_CUT_RE.exec(content);
+            const manageHeader = cut ? content.slice(0, cut.index) : content;
+            const taskMatch = manageHeader.match(/^Task:\s*([A-Za-z0-9_./:-]+)\s*$/im);
+            const statusMatch = manageHeader.match(/^Status:\s*([A-Za-z_]+)\s*$/im);
+            if (taskMatch?.[1] && statusMatch?.[1] && MANAGE_TASK_TERMINAL_STATUS_RE.test(statusMatch[1])) {
+              clearPendingTask(taskMatch[1]);
+            } else if (/\bnot found\b/i.test(manageHeader)) {
+              const reqTid = unquoteTranscriptArg(pairedToolArgs.TaskId);
+              if (reqTid && pending.has(reqTid)) clearPendingTask(reqTid);
+              for (const tid of Array.from(pending)) {
+                if (matchesExactTaskId(manageHeader, tid)) clearPendingTask(tid);
+              }
             }
           }
         }
 
         // Only explicit `manage_task` (or unpaired kill confirmation) with positive kill verdict removes task
         const canKillBg = !isExplicitNonBg && (!pairedToolName || pairedToolName === 'manage_task');
-        if (canKillBg && /\b(?:killed|terminated|cancelled)\b/i.test(content) && !BG_PROGRESS_ONLY_RE.test(content)) {
+        if (canKillBg && /\b(?:killed|terminated|cancell?ed)\b/i.test(content) && !BG_PROGRESS_ONLY_RE.test(content)) {
           for (const tid of Array.from(pending)) {
-            if (matchesExactTaskId(content, tid)) {
-              pending.delete(tid);
-              pendingStartSteps.delete(tid);
-            }
+            if (matchesExactTaskId(content, tid)) clearPendingTask(tid);
           }
         }
       }
@@ -315,25 +397,32 @@ export function analyzeAgyTranscriptTurn(
         // Ignore Review Hub launcher dispatches (`agentapi send-message` writes `sender=system ... [RH-ATTEMPT:...]`)
         const isManagedLauncher = /\bsender=system\b/i.test(header) && /\[RH-ATTEMPT:/.test(header);
         if (!isManagedLauncher) {
+          const sm = header.match(BG_SENDER_RE);
+          const tm = header.match(BG_TASK_ID_RE);
+          const senderId = sm?.[1] || '';
+          const explicitId = senderId || tm?.[1] || '';
+          // One-shot `schedule` timers fire AT MOST ONCE with custom `content=<Prompt>` (no `finished` keyword),
+          // and timers with `TimerCondition` are silently cancelled when a matching message arrives.
+          if (explicitId && oneShotTimers.has(explicitId)) {
+            clearPendingTask(explicitId);
+          }
+          if (senderId && oneShotTimers.size > 0) {
+            for (const [timerTid, meta] of Array.from(oneShotTimers.entries())) {
+              if (meta.condition === 'any' || (meta.condition && meta.condition !== 'never' && senderId === meta.condition)) {
+                clearPendingTask(timerTid);
+              }
+            }
+          }
           // Strict progress-first rejection on status header ONLY (immune to `%` / `still running` inside `Command output:`!)
           const isProgressOnly = BG_PROGRESS_ONLY_RE.test(header);
           const hasPositiveTerminal = !isProgressOnly && BG_TERMINAL_RE.test(header);
           if (hasPositiveTerminal) {
-            const sm = header.match(BG_SENDER_RE);
-            const tm = header.match(BG_TASK_ID_RE);
-            const explicitId = sm?.[1] || tm?.[1] || '';
             if (explicitId) {
-              if (pending.has(explicitId)) {
-                pending.delete(explicitId);
-                pendingStartSteps.delete(explicitId);
-              }
+              if (pending.has(explicitId)) clearPendingTask(explicitId);
             } else {
               // Fallback only when no structured task ID header exists, using exact token boundary match on header
               for (const tid of Array.from(pending)) {
-                if (matchesExactTaskId(header, tid)) {
-                  pending.delete(tid);
-                  pendingStartSteps.delete(tid);
-                }
+                if (matchesExactTaskId(header, tid)) clearPendingTask(tid);
               }
             }
           }

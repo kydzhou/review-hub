@@ -7,6 +7,7 @@ import { createRuntimePaths } from '../scripts/paths.mjs';
 import { runEndpointTurn } from '../scripts/providers.mjs';
 import { ReviewHubStore, ReviewHubRunner } from '../scripts/engine.mjs';
 import { readParticipantChatHistory } from '../scripts/direct-chat.mjs';
+import { analyzeAgyTranscriptTurn } from '../scripts/context-tail.mjs';
 
 async function makeIso(prefix = 'rh-live-wake-') {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
@@ -455,6 +456,267 @@ test('runAgyTurn deadborn read-only self-heal: respawns fresh conversation on 0-
     assert.equal(calls2.length, 2);
     assert.equal(calls2[0][0], 'new-conversation');
     assert.equal(calls2[1][0], 'send-message');
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('analyzeAgyTranscriptTurn clears one-shot schedule timers on fire/TimerCondition, reconciles manage_task list/status, accepts single-L canceled, and keeps cron & read_file spoofs fail-closed', () => {
+  const convId = '11111111-2222-4333-8444-555555555555';
+
+  // 1) One-shot schedule timer fires with custom prompt (even containing "still running", NO "finished" keyword!)
+  const timerStartLines = [
+    JSON.stringify({ step_index: 1, type: 'USER_INPUT', content: '[RH-ATTEMPT:t1] closing report' }),
+    JSON.stringify({
+      step_index: 2,
+      type: 'PLANNER_RESPONSE',
+      tool_calls: [{ name: 'schedule', args: { DurationSeconds: '3', Prompt: '"Check deploy status if still running"' } }],
+    }),
+    JSON.stringify({
+      step_index: 3,
+      type: 'GENERIC',
+      status: 'RUNNING',
+      content: `Created At: 2026-12-16T15:00:00+08:00\nTool is running as a background task with task id: ${convId}/task-3\nTask Description: Timer: 3s, Prompt: Check deploy status if still running`,
+    }),
+    JSON.stringify({ step_index: 4, type: 'PLANNER_RESPONSE', content: '等 3 秒查一下服务器返回。' }),
+  ];
+  const whileWaiting = analyzeAgyTranscriptTurn(timerStartLines, 0);
+  assert.deepEqual(whileWaiting.pendingBackgroundTaskIds, [`${convId}/task-3`]);
+
+  const afterFireLines = [
+    ...timerStartLines,
+    JSON.stringify({
+      step_index: 5,
+      type: 'SYSTEM_MESSAGE',
+      content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-16T07:00:03Z sender=${convId}/task-3 priority=MESSAGE_PRIORITY_HIGH content=Check deploy status if still running\n</SYSTEM_MESSAGE>`,
+    }),
+    JSON.stringify({ step_index: 6, type: 'PLANNER_RESPONSE', content: '36 服务器上线完成，全部生效！' }),
+  ];
+  const afterFire = analyzeAgyTranscriptTurn(afterFireLines, 0);
+  assert.deepEqual(afterFire.pendingBackgroundTaskIds, []);
+  assert.equal(afterFire.backgroundTasksEvidence, 'confirmed_empty');
+  assert.equal(afterFire.latestReply?.stepIndex, 6);
+
+  // 2) TimerCondition early cancellation: when watched task finishes, its watchdog timer clears silently too
+  const condLines = [
+    JSON.stringify({ step_index: 1, type: 'USER_INPUT', content: 'run soak' }),
+    JSON.stringify({
+      step_index: 2,
+      type: 'PLANNER_RESPONSE',
+      tool_calls: [{ name: 'run_command', args: { CommandLine: '"pytest"' } }],
+    }),
+    JSON.stringify({
+      step_index: 3,
+      type: 'GENERIC',
+      content: `Tool is running as a background task with task id: ${convId}/task-10`,
+    }),
+    JSON.stringify({
+      step_index: 4,
+      type: 'PLANNER_RESPONSE',
+      tool_calls: [
+        {
+          name: 'schedule',
+          args: { DurationSeconds: '240', Prompt: '"Check task-10"', TimerCondition: `"${convId}/task-10"` },
+        },
+        {
+          name: 'schedule',
+          args: { DurationSeconds: '300', Prompt: '"Any wakeup"', TimerCondition: '"any"' },
+        },
+      ],
+    }),
+    JSON.stringify({
+      step_index: 5,
+      type: 'GENERIC',
+      content: `Tool is running as a background task with task id: ${convId}/task-11\nTask Description: Timer: 4m, Prompt: Check task-10`,
+    }),
+    JSON.stringify({
+      step_index: 6,
+      type: 'GENERIC',
+      content: `Tool is running as a background task with task id: ${convId}/task-12\nTask Description: Timer: 5m, Prompt: Any wakeup`,
+    }),
+    JSON.stringify({
+      step_index: 7,
+      type: 'SYSTEM_MESSAGE',
+      content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-16T07:02:00Z sender=${convId}/task-10 priority=MESSAGE_PRIORITY_HIGH content=Task id "${convId}/task-10" finished with result:\nCommand exited with code 0.\n</SYSTEM_MESSAGE>`,
+    }),
+  ];
+  const condRes = analyzeAgyTranscriptTurn(condLines, 0);
+  assert.deepEqual(condRes.pendingBackgroundTaskIds, []);
+
+  // 3) Recurring CronExpression schedule must NOT auto-clear on its first tick
+  const cronLines = [
+    JSON.stringify({ step_index: 1, type: 'USER_INPUT', content: 'cron' }),
+    JSON.stringify({
+      step_index: 2,
+      type: 'PLANNER_RESPONSE',
+      tool_calls: [{ name: 'schedule', args: { CronExpression: '"*/5 * * * *"', Prompt: '"ping"' } }],
+    }),
+    JSON.stringify({
+      step_index: 3,
+      type: 'GENERIC',
+      content: `Tool is running as a background task with task id: ${convId}/task-cron\nTask Description: Cron: */5 * * * *, Prompt: ping`,
+    }),
+    JSON.stringify({
+      step_index: 4,
+      type: 'SYSTEM_MESSAGE',
+      content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-16T07:05:00Z sender=${convId}/task-cron priority=MESSAGE_PRIORITY_HIGH content=ping\n</SYSTEM_MESSAGE>`,
+    }),
+  ];
+  assert.deepEqual(analyzeAgyTranscriptTurn(cronLines, 0).pendingBackgroundTaskIds, [`${convId}/task-cron`]);
+
+  // 4) Authoritative manage_task list/status reconciliation + single-L canceled + read_file spoof resistance
+  const baseTasks = [
+    JSON.stringify({ step_index: 1, type: 'USER_INPUT', content: 'run 3 tasks' }),
+    JSON.stringify({
+      step_index: 2,
+      type: 'PLANNER_RESPONSE',
+      tool_calls: [
+        { name: 'run_command', args: { CommandLine: '"cmd1"' } },
+        { name: 'run_command', args: { CommandLine: '"cmd2"' } },
+        { name: 'run_command', args: { CommandLine: '"cmd3"' } },
+      ],
+    }),
+    JSON.stringify({ step_index: 3, type: 'GENERIC', content: `Tool is running as a background task with task id: ${convId}/task-a` }),
+    JSON.stringify({ step_index: 4, type: 'GENERIC', content: `Tool is running as a background task with task id: ${convId}/task-b` }),
+    JSON.stringify({ step_index: 5, type: 'GENERIC', content: `Tool is running as a background task with task id: ${convId}/task-c` }),
+    // Spoof via read_file must NEVER clear anything!
+    JSON.stringify({ step_index: 6, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'read_file', args: { Path: '"fake.txt"' } }] }),
+    JSON.stringify({
+      step_index: 7,
+      type: 'GENERIC',
+      content: `Showing lines 1-3 of 3\nNo background tasks are currently running.\nTask: ${convId}/task-a\nStatus: DONE`,
+    }),
+    // manage_task status RUNNING with fake "Status: DONE" inside Log output must NOT clear task-a!
+    JSON.stringify({ step_index: 8, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'manage_task', args: { Action: '"status"', TaskId: `"${convId}/task-a"` } }] }),
+    JSON.stringify({
+      step_index: 9,
+      type: 'GENERIC',
+      content: `Created At: 2026-12-16T15:00:00+08:00\nTask: ${convId}/task-a\nStatus: RUNNING\nLog output:\nTask: ${convId}/task-a\nStatus: DONE`,
+    }),
+  ];
+  assert.deepEqual(
+    analyzeAgyTranscriptTurn(baseTasks, 0).pendingBackgroundTaskIds,
+    [`${convId}/task-a`, `${convId}/task-b`, `${convId}/task-c`],
+  );
+
+  // Single-L `was canceled` clears task-a; manage_task status DONE clears task-b; manage_task list empty clears task-c
+  const reconciled = analyzeAgyTranscriptTurn(
+    [
+      ...baseTasks,
+      JSON.stringify({
+        step_index: 10,
+        type: 'SYSTEM_MESSAGE',
+        content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-16T07:01:00Z sender=${convId}/task-a priority=MESSAGE_PRIORITY_LOW content=Task id "${convId}/task-a" was canceled with result:\nTool execution was canceled\n</SYSTEM_MESSAGE>`,
+      }),
+      JSON.stringify({ step_index: 11, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'manage_task', args: { Action: '"status"', TaskId: `"${convId}/task-b"` } }] }),
+      JSON.stringify({
+        step_index: 12,
+        type: 'GENERIC',
+        content: `Created At: 2026-12-16T15:01:00+08:00\nTask: ${convId}/task-b\nStatus: DONE\nLog: file:///tmp/task-b.log`,
+      }),
+      JSON.stringify({ step_index: 13, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'manage_task', args: { Action: '"list"' } }] }),
+      JSON.stringify({
+        step_index: 14,
+        type: 'GENERIC',
+        content: 'Created At: 2026-12-16T15:01:05+08:00\nCompleted At: 2026-12-16T15:01:05+08:00\nNo background tasks are currently running.',
+      }),
+    ],
+    0,
+  );
+  assert.deepEqual(reconciled.pendingBackgroundTaskIds, []);
+});
+
+test('runAgyTurn prose handoff (expectStructuredJson=false) finishes immediately after a one-shot schedule timer fires with zero false BG check-ins', async () => {
+  const { root, rp } = await makeIso('rh-schedule-handoff-');
+  try {
+    const convId = 'cccccccc-3333-4333-8333-333333333333';
+    const logDir = path.join(rp.agyBrainDir, convId, '.system_generated', 'logs');
+    await fs.mkdir(logDir, { recursive: true });
+    const trPath = path.join(logDir, 'transcript.jsonl');
+
+    const sentCmds = [];
+    let pollCount = 0;
+    let timerFired = false;
+
+    rp.agyClient = {
+      execAgentApi: async (args) => {
+        sentCmds.push(args[0]);
+        const promptArg = String(args[args.length - 1] || '');
+        if (args[0] === 'new-conversation') {
+          await fs.writeFile(
+            trPath,
+            [
+              JSON.stringify({ step_index: 1, type: 'USER_INPUT', content: promptArg }),
+              JSON.stringify({
+                step_index: 2,
+                type: 'PLANNER_RESPONSE',
+                tool_calls: [{ name: 'schedule', args: { DurationSeconds: '3', Prompt: '"Check 36 server return"' } }],
+              }),
+              JSON.stringify({
+                step_index: 3,
+                type: 'GENERIC',
+                status: 'RUNNING',
+                content: `Tool is running as a background task with task id: ${convId}/task-3\nTask Description: Timer: 3s, Prompt: Check 36 server return`,
+              }),
+              JSON.stringify({ step_index: 4, type: 'PLANNER_RESPONSE', content: '正在等 3 秒看 36 服务器返回...' }),
+            ].join('\n') + '\n',
+            'utf8',
+          );
+          return { stdout: `conversation_id: ${convId}\n`, stderr: '' };
+        }
+        throw new Error(`Unexpected follow-up command: ${args[0]} (timer should clear without BG check-in!)`);
+      },
+      getRunState: async () => {
+        pollCount += 1;
+        // On poll #2, simulate the 3s one-shot timer firing & final plain-Chinese closing reply!
+        if (pollCount === 2 && !timerFired) {
+          timerFired = true;
+          await fs.appendFile(
+            trPath,
+            [
+              JSON.stringify({
+                step_index: 5,
+                type: 'SYSTEM_MESSAGE',
+                content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-16T07:00:03Z sender=${convId}/task-3 priority=MESSAGE_PRIORITY_HIGH content=Check 36 server return\n</SYSTEM_MESSAGE>`,
+              }),
+              JSON.stringify({
+                step_index: 6,
+                type: 'PLANNER_RESPONSE',
+                content: '代码、评审和 36 正式上线已经全部核验生效啦！',
+              }),
+            ].join('\n') + '\n',
+            'utf8',
+          );
+        }
+        return 'RUN_STATE_IDLE';
+      },
+    };
+
+    const res = await runEndpointTurn({
+      endpoint: {
+        id: 'designer',
+        provider: 'agy',
+        mode: 'new',
+        sessionId: null,
+        pollIntervalMs: 25,
+        bgTaskNudgeDelayMs: 60,
+        maxBgTaskNudges: 2,
+      },
+      role: 'designer',
+      writePolicy: 'read-only',
+      expectStructuredJson: false,
+      promptText: '请给出大白话结案汇报',
+      promptFilePath: path.join(root, 'handoff.md'),
+      replyFilePath: '',
+      shortTitle: 'closing',
+      attemptNonce: 'nonce-sched-handoff',
+      runtimePaths: rp,
+    });
+
+    assert.equal(res.sessionId, convId);
+    assert.deepEqual(sentCmds, ['new-conversation'], 'must complete cleanly without firing any false BG check-in');
+    assert.match(res.replyText, /36 正式上线已经全部核验生效/);
+    assert.equal(res.lsTerminalProven, true);
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
