@@ -454,7 +454,7 @@ class RunnerTurnMixin {
     let turnResult = null;
     let lockBindPromise = Promise.resolve();
     // Bind a newly allocated session as soon as its provider reports the ID.
-    const ensureSessionLockBound = (newSid, { strictThrow = false } = {}) => {
+    const ensureSessionLockBound = (newSid, { strictThrow = false, releaseConfirmedPrevSid = '' } = {}) => {
       if (!newSid) return lockBindPromise;
       const runAcquire = async () => {
         if (sessionLockRef?.sessionId === newSid) return;
@@ -465,8 +465,13 @@ class RunnerTurnMixin {
           attemptId,
         });
         sessionLockRef = nextRef;
-        // Release an unused prior lock when the provider legitimately creates a new session.
-        if (prevRef?.lockPath && prevRef.sessionId !== newSid && !dispatchedSessionIds.has(prevRef.sessionId)) {
+        // Release an unused prior lock, OR a deadborn read-only session positively confirmed stopped before respawn!
+        const prevConfirmedReplaced = Boolean(releaseConfirmedPrevSid && prevRef?.sessionId === releaseConfirmedPrevSid);
+        if (
+          prevRef?.lockPath &&
+          prevRef.sessionId !== newSid &&
+          (prevConfirmedReplaced || !dispatchedSessionIds.has(prevRef.sessionId))
+        ) {
           await releaseAtomicLock(prevRef.lockPath, prevRef.lockToken).catch(() => {});
         }
       };
@@ -496,9 +501,24 @@ class RunnerTurnMixin {
           }
         },
         onAttemptState: async (patch) => {
+          const replacedDeadbornSid = String(patch?.replacedDeadbornSessionId || '').trim();
           if (patch?.sessionId && sessionLockRef?.sessionId !== patch.sessionId) {
             // Await strict lock claim BEFORE sending business bytes on a new/switched session (R2-12)!
-            await ensureSessionLockBound(patch.sessionId, { strictThrow: !ledgerAdvanced });
+            await ensureSessionLockBound(patch.sessionId, {
+              strictThrow: !ledgerAdvanced,
+              releaseConfirmedPrevSid: replacedDeadbornSid,
+            });
+          }
+          if (replacedDeadbornSid && ep.provider === 'agy') {
+            await this.store
+              .mutateRun(
+                run.id,
+                (cur) => {
+                  this._markSpawnedSessionRotated(cur, 'agy', replacedDeadbornSid);
+                },
+                { lockToken },
+              )
+              .catch(() => {});
           }
           if (patch && patch.deliveryState && patch.deliveryState !== 'not_sent') {
             ledgerAdvanced = true;

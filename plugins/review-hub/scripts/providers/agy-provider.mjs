@@ -306,6 +306,7 @@ export async function runAgyTurn({
   writePolicy = 'read-only',
   useReadonlyProfile = false,
   expectStructuredJson = true,
+  requireSameSession = false,
   resultFilePath = '',
   promptText,
   promptFilePath,
@@ -334,19 +335,44 @@ export async function runAgyTurn({
   let convId = endpoint.sessionId || null;
   const shouldArchiveNow = Boolean(autoHideInSidebar && creationOrigin !== 'user_existing');
   let autoArchived = false;
-  const archiveManagedSession = async () => {
-    if (!shouldArchiveNow) return;
+  // Antigravity 2.41+ cancels an active turn immediately if `archived: true` is applied mid-turn,
+  // and queues `send-message` in `messages/undelivered/` while `archived: true`.
+  // Therefore: unarchive BEFORE `send-message`, NEVER archive while running, and archive ONLY after
+  // the turn reaches a terminal/idle state.
+  const unarchiveManagedSession = async (targetConvId = convId) => {
+    if (!shouldArchiveNow || !targetConvId) return false;
+    try {
+      const result = await updateAgyConversationArchived(targetConvId, false, 6000, rp);
+      if (result?.ok) {
+        if (targetConvId === convId) autoArchived = false;
+        return true;
+      }
+    } catch {
+      // Best-effort unarchive before send-message so Antigravity 2.41+ delivers the turn.
+    }
+    return false;
+  };
+  const archiveManagedSession = async (targetConvId = convId, { emitState = true } = {}) => {
+    if (!shouldArchiveNow || !targetConvId) return false;
     let archivedNow = false;
     try {
-      const result = await updateAgyConversationArchived(convId, true, 6000, rp);
+      const result = await updateAgyConversationArchived(targetConvId, true, 6000, rp);
       archivedNow = Boolean(result?.ok);
     } catch {
-      // Sidebar housekeeping is best-effort; the dispatched business turn continues.
+      // Sidebar housekeeping is best-effort; never fail a completed turn.
     }
-    if (archivedNow && !autoArchived) {
+    if (archivedNow && emitState && targetConvId === convId && !autoArchived) {
       autoArchived = true;
       await onAttemptState?.({ sessionId: convId, autoArchived: true });
+      onProgress?.({
+        stage: 'running',
+        phase: 'running',
+        sessionId: convId,
+        autoArchived: true,
+        message: `AgY ${convId.slice(0, 8)} 本轮已结束并自动归档`,
+      });
     }
+    return archivedNow;
   };
   let beforeStepIndex = -1;
   let beforeIdentity = null;
@@ -385,14 +411,14 @@ export async function runAgyTurn({
 
   const startedAt = Date.now();
   const newConversation = !convId;
-  if (newConversation) {
+  const spawnNewAgyConversation = async (spawnPrompt) => {
     const args = ['new-conversation'];
     if (endpoint.model) args.push(`--model=${endpoint.model}`);
     if (shortTitle) args.push(`--title=${shortTitle}`);
     if (useReadonlyProfile || isReadonlyRole) {
       args.push('--profile=readonly-reviewer');
     }
-    args.push(launcherPrompt);
+    args.push(spawnPrompt);
 
     const { stdout, stderr } = await execAgentApi(args, signal, rp);
     const combined = `${stdout}\n${stderr}`;
@@ -400,18 +426,29 @@ export async function runAgyTurn({
     if (!m) {
       throw new Error(`无法从 agentapi new-conversation 输出中解析对话 ID：${combined.slice(0, 240)}`);
     }
-    convId = m[0];
-    const newIden = await getAgyTranscriptIdentity(convId, rp);
+    const nextId = m[0];
+    const newIden = await getAgyTranscriptIdentity(nextId, rp);
     // Brand-new conversation MUST always scan from byte 0 so USER_INPUT written before `new-conversation` exits is never skipped!
-    beforeIdentity = newIden ? { ...newIden, byteOffset: 0 } : null;
+    return {
+      convId: nextId,
+      beforeIdentity: newIden ? { ...newIden, byteOffset: 0 } : null,
+    };
+  };
+
+  if (newConversation) {
+    const spawned = await spawnNewAgyConversation(launcherPrompt);
+    convId = spawned.convId;
+    beforeIdentity = spawned.beforeIdentity;
   } else {
+    await unarchiveManagedSession(convId);
+    if (signal?.aborted) throw new Error('ABORTED');
     const args = ['send-message'];
     if (shortTitle) args.push(`--title=${shortTitle}`);
     args.push(convId, launcherPrompt);
     await execAgentApi(args, signal, rp);
   }
 
-  // Register the live target and durable attempt before best-effort archiving can wait on LS.
+  // Register the live target and durable attempt immediately after dispatch (never archive while running!).
   await onAttemptState?.({
     deliveryState: 'running',
     executionStopState: 'still_running',
@@ -426,8 +463,6 @@ export async function runAgyTurn({
       ? `已创建 AgY 会话 ${convId.slice(0, 8)}，等待回复...`
       : `已发送给 AgY ${convId.slice(0, 8)}，等待回复...`,
   });
-  if (signal?.aborted) throw new Error('ABORTED');
-  await archiveManagedSession();
   if (signal?.aborted) throw new Error('ABORTED');
 
   const maxWaitMs = Number(endpoint.timeoutMs) > 0 ? Number(endpoint.timeoutMs) : 0;
@@ -472,7 +507,6 @@ export async function runAgyTurn({
     });
     await execAgentApi(['send-message', convId, followupPrompt], signal, rp);
     if (signal?.aborted) throw new Error('ABORTED');
-    await archiveManagedSession();
     quietSince = Date.now();
     idleSince = 0;
     if (resetBgTimer) {
@@ -491,32 +525,35 @@ export async function runAgyTurn({
     return { ok: true, sessionId: convId, subNonce };
   };
 
-  onRegisterLiveNudge?.({
-    sessionId: convId,
-    nudge: async ({ message = '', blindSafeWake = false } = {}) => {
-      liveNudgeCount += 1;
-      const suffix = `${blindSafeWake ? 'bw' : 'u'}${liveNudgeCount}`;
-      const subNonce = `${effectiveNonce}:${suffix}`;
-      const nudgePrompt = buildAgyLiveNudgePrompt({
-        promptFilePath,
-        userMessage: message,
-        expectStructuredJson,
-        useResultFile: Boolean(resultFilePath),
-        isReadonly: isReadonlyRole,
-        isBlindSafeWake: Boolean(blindSafeWake),
-        nudgeNonce: subNonce,
-      });
-      const logText = blindSafeWake
-        ? `🔔 已向盲审中的 AgY (${convId.slice(0, 8)}) 发送安全唤醒提醒`
-        : `🔔 你已向运行中的 AgY (${convId.slice(0, 8)}) 发送唤醒/纠偏消息，原流水线继续等待回执...`;
-      return dispatchManagedFollowup({
-        nonceSuffix: suffix,
-        promptText: nudgePrompt,
-        logText,
-        resetBgTimer: true,
-      });
-    },
-  });
+  const registerCurrentLiveNudge = () => {
+    onRegisterLiveNudge?.({
+      sessionId: convId,
+      nudge: async ({ message = '', blindSafeWake = false } = {}) => {
+        liveNudgeCount += 1;
+        const suffix = `${blindSafeWake ? 'bw' : 'u'}${liveNudgeCount}`;
+        const subNonce = `${effectiveNonce}:${suffix}`;
+        const nudgePrompt = buildAgyLiveNudgePrompt({
+          promptFilePath,
+          userMessage: message,
+          expectStructuredJson,
+          useResultFile: Boolean(resultFilePath),
+          isReadonly: isReadonlyRole,
+          isBlindSafeWake: Boolean(blindSafeWake),
+          nudgeNonce: subNonce,
+        });
+        const logText = blindSafeWake
+          ? `🔔 已向盲审中的 AgY (${convId.slice(0, 8)}) 发送安全唤醒提醒`
+          : `🔔 你已向运行中的 AgY (${convId.slice(0, 8)}) 发送唤醒/纠偏消息，原流水线继续等待回执...`;
+        return dispatchManagedFollowup({
+          nonceSuffix: suffix,
+          promptText: nudgePrompt,
+          logText,
+          resetBgTimer: true,
+        });
+      },
+    });
+  };
+  registerCurrentLiveNudge();
 
   while (!maxWaitMs || Date.now() - startedAt < maxWaitMs) {
     await sleep(pollIntervalMs, signal);
@@ -722,6 +759,8 @@ export async function runAgyTurn({
       maxAutoRetries,
       effectiveWritePolicy: writePolicy,
       deliveryState: 'running',
+      ...(typeof endpoint.silentCrashConfirmMs === 'number' ? { silentCrashConfirmMs: endpoint.silentCrashConfirmMs } : {}),
+      ...(typeof endpoint.launchStallConfirmMs === 'number' ? { launchStallConfirmMs: endpoint.launchStallConfirmMs } : {}),
       matchedReply: reply,
       matchedViaResultFile: matchRes.status === 'matched_result_file_only',
     });
@@ -748,6 +787,7 @@ export async function runAgyTurn({
         await fs.writeFile(replyFilePath, replyContent, 'utf8');
       }
       const finalCap = await getAgyContextCapacity(convId, rp, { forceRefresh: true });
+      await archiveManagedSession();
       return {
         provider: 'agy',
         sessionId: convId,
@@ -777,6 +817,9 @@ export async function runAgyTurn({
     }
 
     if (evalRes.status === 'fatal') {
+      if (isAgyTerminalState(lsState) && turnState.pendingBackgroundTaskIds.length === 0) {
+        await archiveManagedSession();
+      }
       const err = new Error(`AgY (${convId.slice(0, 8)}) ${evalRes.error}`);
       err.errorCode = evalRes.errorCode || 'PROVIDER_FATAL_ERROR';
       throw err;
@@ -879,6 +922,71 @@ export async function runAgyTurn({
       // Register managed sub-nonce BEFORE dispatching retry so it never self-triggers external_interjection (R1-5)
       const retryNonce = `${effectiveNonce}:r${autoRetries}`;
       ownedPromptNonces.push(retryNonce);
+
+      // Deadborn brand-new read-only session self-heal:
+      // If a newly created read-only AgY conversation stalled at step 0 with ZERO `PLANNER_RESPONSE`
+      // steps (0 tokens, never booted), `send-message` piles up in `messages/undelivered/` forever.
+      // Abandon the deadborn shell cleanly and spawn a fresh read-only conversation instead!
+      const hasAnyPlannerStep = (recheckTurn.parsedSteps || []).some((s) => s?.type === 'PLANNER_RESPONSE');
+      const isEmptyOrDeadbornManagedReadonly =
+        newConversation || (creationOrigin !== 'user_existing' && beforeStepIndex <= 0);
+      const shouldRespawnDeadbornReadonly = Boolean(
+        isEmptyOrDeadbornManagedReadonly &&
+          isReadonlyRole &&
+          !requireSameSession &&
+          !hasAnyPlannerStep &&
+          !recheckTurn.latestReply &&
+          recheckTurn.pendingBackgroundTaskIds.length === 0,
+      );
+
+      if (shouldRespawnDeadbornReadonly) {
+        const prevConvId = convId;
+        await onAttemptState?.({
+          ownedPromptNonces: [...ownedPromptNonces],
+          retryCount: autoRetries,
+        });
+        const respawnPrompt = buildAgyLauncherPrompt(promptFilePath, {
+          expectStructuredJson,
+          useResultFile: Boolean(resultFilePath),
+          attemptNonce: retryNonce,
+        });
+        const respawned = await spawnNewAgyConversation(respawnPrompt);
+        convId = respawned.convId;
+        beforeIdentity = respawned.beforeIdentity;
+        beforeStepIndex = -1;
+        lastSeenActivityStep = -1;
+        autoArchived = false;
+        pendingBgQuietSince = 0;
+        quietSince = Date.now();
+        idleSince = 0;
+        await onAttemptState?.({
+          deliveryState: 'running',
+          executionStopState: 'still_running',
+          sessionId: convId,
+          replacedDeadbornSessionId: prevConvId,
+          transcriptIdentity: beforeIdentity,
+          ownedPromptNonces: [...ownedPromptNonces],
+          retryCount: autoRetries,
+        });
+        registerCurrentLiveNudge();
+        if (signal?.aborted) throw new Error('ABORTED');
+        // Archive ONLY the confirmed-idle retired deadborn shell, never the newly running replacement!
+        await archiveManagedSession(prevConvId, { emitState: false });
+        if (signal?.aborted) throw new Error('ABORTED');
+        const respawnMsg = `♻️ 检测到全新只读 AgY 会话 (${prevConvId.slice(0, 8)}) 0 步哑火未启动，已自动换新会话 ${convId.slice(0, 8)} 接班（第 ${autoRetries}/${maxAutoRetries} 次）`;
+        onProgress?.({
+          stage: 'running',
+          phase: 'running',
+          sessionId: convId,
+          autoArchived,
+          context: cap,
+          retryCount: autoRetries,
+          message: respawnMsg,
+          logText: respawnMsg,
+        });
+        continue;
+      }
+
       await onAttemptState?.({
         ownedPromptNonces: [...ownedPromptNonces],
         retryCount: autoRetries,
@@ -893,8 +1001,6 @@ export async function runAgyTurn({
         retryNonce,
       });
       await execAgentApi(['send-message', convId, retryPrompt], signal, rp);
-      if (signal?.aborted) throw new Error('ABORTED');
-      await archiveManagedSession();
       if (signal?.aborted) throw new Error('ABORTED');
       quietSince = Date.now();
       idleSince = 0;

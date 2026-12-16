@@ -27,18 +27,48 @@ export async function isolated(t) {
   return { root, rp, store: new ReviewHubStore(rp) };
 }
 
-export async function installAgyFixture(rp, { archiveFailsFirst = false, replyText = reviewReply('AgY fixture pass'), onArchive = null } = {}) {
+export async function installAgyFixture(
+  rp,
+  {
+    archiveFailsFirst = false,
+    strictArchive241 = false,
+    replyText = reviewReply('AgY fixture pass'),
+    onArchive = null,
+    onUnarchive = null,
+  } = {},
+) {
   const calls = [];
   const sid = crypto.randomUUID();
   const log = path.join(rp.agyBrainDir, sid, '.system_generated', 'logs', 'transcript.jsonl');
   await fs.mkdir(path.dirname(log), { recursive: true });
   let stepIndex = 0;
   let archives = 0;
+  let isArchived = false;
+  let pendingReply = null;
+  let turnRunning = false;
   rp.agyClient = {
     async execAgentApi(args) {
       calls.push(args[0]);
       const nonce = String(args.at(-1)).match(/\[RH-ATTEMPT:([^\]]+)\]/)?.[1];
       assert.ok(nonce);
+      if (strictArchive241) {
+        // Antigravity 2.41+ behavior:
+        // - `send-message` on an archived conversation sits in `messages/undelivered/` forever.
+        // - Otherwise, the turn starts `RUN_STATE_RUNNING` with USER_INPUT written first, and completes on poll
+        //   UNLESS `UpdateConversation({ archived: true })` kills it while running!
+        if (args[0] === 'send-message' && isArchived) {
+          turnRunning = false;
+          pendingReply = null;
+          return { stdout: sid, stderr: '' };
+        }
+        await fs.appendFile(
+          log,
+          JSON.stringify({ step_index: ++stepIndex, type: 'USER_INPUT', content: '[RH-ATTEMPT:' + nonce + '] prompt' }) + '\n',
+        );
+        turnRunning = true;
+        pendingReply = { content: replyText };
+        return { stdout: sid, stderr: '' };
+      }
       await fs.appendFile(log, [
         { step_index: ++stepIndex, type: 'USER_INPUT', content: '[RH-ATTEMPT:' + nonce + '] prompt' },
         { step_index: ++stepIndex, type: 'PLANNER_RESPONSE', input_tokens: 200, model: 'gemini-4-neon-xhigh', content: replyText },
@@ -47,18 +77,45 @@ export async function installAgyFixture(rp, { archiveFailsFirst = false, replyTe
     },
     async getRunState() {
       calls.push('poll');
-      return 'RUN_STATE_IDLE';
+      if (strictArchive241 && turnRunning && pendingReply) {
+        const reply = pendingReply;
+        pendingReply = null;
+        turnRunning = false;
+        await fs.appendFile(
+          log,
+          JSON.stringify({
+            step_index: ++stepIndex,
+            type: 'PLANNER_RESPONSE',
+            input_tokens: 200,
+            model: 'gemini-4-neon-xhigh',
+            content: reply.content,
+          }) + '\n',
+        );
+      }
+      return turnRunning ? 'RUN_STATE_RUNNING' : 'RUN_STATE_IDLE';
     },
     async callService(method, body) {
       assert.equal(method, 'UpdateConversation');
       assert.equal(body.conversationId, sid);
-      assert.equal(body.annotations.archived, true);
+      assert.equal(typeof body.annotations?.archived, 'boolean');
+      if (body.annotations.archived === false) {
+        calls.push('unarchive');
+        isArchived = false;
+        await onUnarchive?.();
+        return { ok: true, data: { archived: false } };
+      }
       calls.push('archive');
       archives += 1;
       if (archiveFailsFirst && archives === 1) throw new Error('temporary archive error');
+      isArchived = true;
+      if (strictArchive241 && turnRunning) {
+        // Antigravity 2.41+: archiving a running conversation kills the in-flight turn immediately!
+        turnRunning = false;
+        pendingReply = null;
+      }
       await onArchive?.();
       return { ok: true, data: { archived: true } };
     },
   };
-  return { calls, sid };
+  return { calls, sid, getArchived: () => isArchived };
 }

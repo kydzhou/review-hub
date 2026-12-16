@@ -190,7 +190,7 @@ test('Engine context guard bypasses separated A/builder and ephemeral D, while n
   assert.match(paused.pauseReason, /压缩前精简落盘/);
 });
 
-test('AgY creates and archives immediately; failed first archive is retried on resume and persisted, with visible/user-owned safeguards', async (t) => {
+test('AgY archives only after turn completion and unarchives before resume; failed first archive is retried on next turn, with visible/user-owned safeguards', async (t) => {
   const { rp, store } = await isolated(t);
   const fixture = await installAgyFixture(rp, { archiveFailsFirst: true });
   const run = await store.createRun({
@@ -216,11 +216,16 @@ test('AgY creates and archives immediately; failed first archive is retried on r
   assert.equal(done.status, 'completed');
   assert.deepEqual(observed, [false, true]);
   assert.equal(done.spawnedSessions[0].autoArchived, true);
-  assert.deepEqual(fixture.calls.filter((call) => call !== 'poll'), ['new-conversation', 'archive', 'send-message', 'archive']);
-  assert.ok(fixture.calls.indexOf('archive') < fixture.calls.indexOf('poll'));
+  assert.deepEqual(
+    fixture.calls.filter((call) => call !== 'poll'),
+    ['new-conversation', 'archive', 'unarchive', 'send-message', 'archive'],
+  );
+  assert.ok(fixture.calls.indexOf('poll') < fixture.calls.indexOf('archive'), 'must never archive before turn finishes');
+  assert.ok(fixture.calls.indexOf('unarchive') < fixture.calls.indexOf('send-message'), 'must unarchive before resuming');
 
-  // A direct provider call with a stale true flag may never archive a user-existing session.
+  // A direct provider call with a stale true flag may never archive or unarchive a user-existing session.
   const archiveCount = fixture.calls.filter((call) => call === 'archive').length;
+  const unarchiveCount = fixture.calls.filter((call) => call === 'unarchive').length;
   const guarded = await runEndpointTurn({
     endpoint: { ...slot('reviewer1', 'agy', fixture.sid), pollIntervalMs: 5 },
     runtimePaths: rp, writePolicy: 'read-only', autoHideInSidebar: true, creationOrigin: 'user_existing',
@@ -228,8 +233,9 @@ test('AgY creates and archives immediately; failed first archive is retried on r
   });
   assert.equal(guarded.autoArchived, false);
   assert.equal(fixture.calls.filter((call) => call === 'archive').length, archiveCount);
+  assert.equal(fixture.calls.filter((call) => call === 'unarchive').length, unarchiveCount);
 
-  // Shared managed D/reviewer IDs must survive automatic archive and cleanup.
+  // Shared managed D/reviewer IDs must survive automatic archive, unarchive, and cleanup.
   const shared = await store.createRun({
     title: 'Shared visible D', workspacePath: rp.defaultWorkspace,
     participants: { designer: slot('designer', 'agy', fixture.sid), reviewer1: slot('reviewer1', 'agy', fixture.sid) },
@@ -249,6 +255,7 @@ test('AgY creates and archives immediately; failed first archive is retried on r
   assert.equal(protectedDone.status, 'completed');
   assert.deepEqual(collectRunAutoCreatedSessions(protectedDone), []);
   assert.equal(fixture.calls.filter((call) => call === 'archive').length, archiveCount);
+  assert.equal(fixture.calls.filter((call) => call === 'unarchive').length, unarchiveCount);
 
   const primary = await store.createRun({
     title: 'New visible primary', workspacePath: rp.defaultWorkspace,
@@ -282,9 +289,40 @@ test('AgY creates and archives immediately; failed first archive is retried on r
     onProgress: (event) => progress.push(event),
   });
   assert.equal(freshResult.autoArchived, true);
-  assert.deepEqual(freshFixture.calls.slice(0, 2), ['new-conversation', 'archive']);
+  assert.deepEqual(freshFixture.calls.filter((call) => call !== 'poll'), ['new-conversation', 'archive']);
+  assert.ok(freshFixture.calls.indexOf('poll') < freshFixture.calls.indexOf('archive'));
   assert.ok(patches.some((patch) => patch.sessionId === freshFixture.sid && patch.autoArchived === true));
   assert.ok(progress.some((event) => event.sessionId === freshFixture.sid && event.autoArchived === true));
+});
+
+test('Antigravity 2.41+ strict archive contract: mid-turn never archives, post-turn archives, and Round 2 unarchives before send-message', async (t) => {
+  const { rp, store } = await isolated(t);
+  const fixture = await installAgyFixture(rp, { strictArchive241: true });
+  const run = await store.createRun({
+    title: 'Strict AgY 2.41 archive contract', workspacePath: rp.defaultWorkspace,
+    participants: { reviewer1: slot('reviewer1') },
+    steps: [reviewStep('r1', 'next', ['reviewer1']), reviewStep('r2', 'complete', ['reviewer1'])],
+  });
+  const runner = new ReviewHubRunner({
+    store, getContext: async () => ({ available: false }),
+    runTurn: (args) => runEndpointTurn({
+      ...args,
+      endpoint: { ...args.endpoint, pollIntervalMs: 5, launchStallConfirmMs: 60, silentCrashConfirmMs: 60, maxAutoRetries: 0 },
+    }),
+  });
+  const done = await runner.executeWorkflow(run.id);
+  assert.equal(done.status, 'completed');
+  assert.equal(fixture.getArchived(), true);
+  assert.deepEqual(
+    fixture.calls.filter((call) => call !== 'poll'),
+    ['new-conversation', 'archive', 'unarchive', 'send-message', 'archive'],
+  );
+  // Every archive call must happen strictly after at least one poll for that turn
+  const firstArchive = fixture.calls.indexOf('archive');
+  const sendIdx = fixture.calls.indexOf('send-message');
+  const secondArchive = fixture.calls.lastIndexOf('archive');
+  assert.ok(fixture.calls.slice(0, firstArchive).includes('poll'));
+  assert.ok(fixture.calls.slice(sendIdx, secondArchive).includes('poll'));
 });
 
 test('Cross-run primary protection keeps a reused AgY session out of archive, preview, cleanup journal and deletion', async (t) => {
@@ -372,28 +410,31 @@ test('Cross-run primary protection keeps a reused AgY session out of archive, pr
   assert.deepEqual(await listPendingCleanupTasks(rp), []);
 });
 
-test('AgY new implementation is registered as an active stop target while archive is still waiting', async (t) => {
+test('AgY new implementation is registered as an active stop target while running without premature archiving', async (t) => {
   const { rp, store } = await isolated(t);
-  let announceArchive, finishArchive;
-  const archiveStarted = new Promise((resolve) => { announceArchive = resolve; });
-  const archiveGate = new Promise((resolve) => { finishArchive = resolve; });
-  const { sid } = await installAgyFixture(rp, {
-    onArchive: async () => { announceArchive(); await archiveGate; },
-  });
+  let announceRunning;
+  const runningObserved = new Promise((resolve) => { announceRunning = resolve; });
+  const { sid, calls } = await installAgyFixture(rp);
   const run = await store.createRun({
-    title: 'Stop during archive', workspacePath: rp.defaultWorkspace,
+    title: 'Stop while running', workspacePath: rp.defaultWorkspace,
     participants: { designer: slot('designer'), builder: slot('builder') },
     steps: [{ id: 'work', kind: 'execute', participants: ['builder'], writePolicy: 'workspace-write' }],
   });
   const notified = [];
   const progressIds = [];
-  rp.agyClient.getRunState = async () => notified.length ? 'RUN_STATE_IDLE' : 'RUN_STATE_RUNNING';
+  rp.agyClient.getRunState = async () => {
+    calls.push('poll');
+    return notified.length ? 'RUN_STATE_IDLE' : 'RUN_STATE_RUNNING';
+  };
   const runner = new ReviewHubRunner({
     store, getContext: async () => ({ available: false }),
     runTurn: (args) => runEndpointTurn({
       ...args, endpoint: { ...args.endpoint, pollIntervalMs: 5 },
       onProgress: (event) => {
-        if (event.phase === 'running' && event.sessionId) progressIds.push(event.sessionId);
+        if (event.phase === 'running' && event.sessionId) {
+          progressIds.push(event.sessionId);
+          announceRunning();
+        }
         args.onProgress(event);
       },
     }),
@@ -405,8 +446,9 @@ test('AgY new implementation is registered as an active stop target while archiv
   });
   const execution = runner.executeWorkflow(run.id);
   try {
-    await Promise.race([archiveStarted, execution.then(() => assert.fail('archive must start before workflow finishes'))]);
+    await Promise.race([runningObserved, execution.then(() => assert.fail('running event must fire before workflow finishes'))]);
     assert.ok(progressIds.includes(sid));
+    assert.equal(calls.includes('archive'), false, 'must never archive an active running AgY session');
     const targets = runner.getActiveAgyTargets(run.id);
     assert.deepEqual(targets.map((target) => target.sessionId), [sid]);
     assert.equal((await store.getRun(run.id)).participants.builder.sessionId, sid);
@@ -417,10 +459,9 @@ test('AgY new implementation is registered as an active stop target while archiv
     const notices = await runner.sendStopNoticesForRun(run.id, { activeAgyTargets: targets });
     assert.equal(notices.sent.length, 1);
     assert.deepEqual(notified, [sid]);
-    finishArchive();
     assert.equal((await execution).status, 'paused_interrupted');
+    assert.equal(calls.includes('archive'), false, 'aborted turn must not be archived mid-stop');
   } finally {
-    finishArchive();
     runner.stopRun(run.id);
     await execution.catch(() => {});
   }

@@ -281,3 +281,181 @@ test('runner.nudgeActiveAgyTurn wakes a stalled running AgY turn in place (non-b
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+test('runAgyTurn deadborn read-only self-heal: respawns fresh conversation on 0-step stall, releases deadborn lock, and keeps same-session send-message when planner already ran', async () => {
+  const { root, ws, rp } = await makeIso('rh-deadborn-heal-');
+  try {
+    const store = new ReviewHubStore(rp);
+    const deadConvId = 'dddddddd-1111-4111-8111-111111111111';
+    const liveConvId = 'eeeeeeee-2222-4222-8222-222222222222';
+    const midConvId = 'ffffffff-3333-4333-8333-333333333333';
+
+    const deadLogDir = path.join(rp.agyBrainDir, deadConvId, '.system_generated', 'logs');
+    const liveLogDir = path.join(rp.agyBrainDir, liveConvId, '.system_generated', 'logs');
+    const midLogDir = path.join(rp.agyBrainDir, midConvId, '.system_generated', 'logs');
+    await fs.mkdir(deadLogDir, { recursive: true });
+    await fs.mkdir(liveLogDir, { recursive: true });
+    await fs.mkdir(midLogDir, { recursive: true });
+
+    // Case 1: Brand-new read-only AgY reviewer stalls at step 0 (USER_INPUT only, 0 PLANNER_RESPONSE) -> MUST respawn via `new-conversation`!
+    const calls1 = [];
+    let spawnCount1 = 0;
+    rp.agyClient = {
+      execAgentApi: async (args) => {
+        calls1.push([...args]);
+        const promptArg = String(args[args.length - 1] || '');
+        if (args[0] === 'new-conversation') {
+          spawnCount1 += 1;
+          if (spawnCount1 === 1) {
+            await fs.writeFile(
+              path.join(deadLogDir, 'transcript.jsonl'),
+              JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: promptArg }) + '\n',
+              'utf8',
+            );
+            return { stdout: `conversation_id: ${deadConvId}\n`, stderr: '' };
+          }
+          await fs.writeFile(
+            path.join(liveLogDir, 'transcript.jsonl'),
+            [
+              JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: promptArg }),
+              JSON.stringify({
+                step_index: 1,
+                type: 'PLANNER_RESPONSE',
+                content: '通过。\n```review-hub-json\n{"verdict":"pass","patch_risk":"none","summary":"新会话审校通过","issues":[]}\n```',
+              }),
+            ].join('\n') + '\n',
+            'utf8',
+          );
+          return { stdout: `conversation_id: ${liveConvId}\n`, stderr: '' };
+        }
+        throw new Error('Deadborn 0-step read-only session should respawn via new-conversation, not send-message!');
+      },
+      getRunState: async () => 'RUN_STATE_IDLE',
+    };
+
+    const run = await store.createRun({
+      title: '0 步哑火只读自愈测试',
+      workspacePath: ws,
+      participants: {
+        reviewer1: {
+          id: 'reviewer1',
+          label: '评审 1 (AgY)',
+          provider: 'agy',
+          mode: 'new',
+          model: 'gemini-4-neon-xhigh',
+          defaultWritePolicy: 'read-only',
+          pollIntervalMs: 25,
+          retryDelaysMs: [30, 30, 30],
+        },
+      },
+      steps: [
+        {
+          id: 'step_rev',
+          name: '单评委快审',
+          kind: 'parallel_review',
+          participants: ['reviewer1'],
+          writePolicy: 'read-only',
+          focus: 'design',
+          onPass: 'complete',
+        },
+      ],
+    });
+
+    // Inject fast stall confirmation threshold via endpoint options in a targeted runEndpointTurn test AND verify runner lock/ledger cleanup!
+    const runner = new ReviewHubRunner({
+      store,
+      runtimePaths: rp,
+      getContext: async () => ({ available: true, used: 1000, max: 200000, pct: 1 }),
+      runTurn: async (opts) =>
+        runEndpointTurn({
+          ...opts,
+          endpoint: {
+            ...opts.endpoint,
+            pollIntervalMs: 25,
+            retryDelaysMs: [30, 30, 30],
+            silentCrashConfirmMs: 40,
+            launchStallConfirmMs: 40,
+          },
+        }),
+    });
+
+    const completed = await runner.executeWorkflow(run.id);
+    assert.equal(completed.status, 'completed');
+    assert.equal(calls1.length, 2);
+    assert.equal(calls1[0][0], 'new-conversation');
+    assert.equal(calls1[1][0], 'new-conversation');
+    assert.ok(calls1[1].includes('--profile=readonly-reviewer'));
+    assert.equal(completed.participants.reviewer1.sessionId, liveConvId);
+    const deadRec = (completed.spawnedSessions || []).find((s) => s.sessionId === deadConvId);
+    const liveRec = (completed.spawnedSessions || []).find((s) => s.sessionId === liveConvId);
+    assert.equal(deadRec?.rotatedOut, true);
+    assert.equal(liveRec?.readonlyProfile, true);
+    // Deadborn session lock MUST be released (zero leaked lock file!)
+    await assert.rejects(() => fs.access(store.getSessionLockPath('agy', deadConvId)));
+    await assert.rejects(() => fs.access(store.getSessionLockPath('agy', liveConvId)));
+
+    // Case 2: Read-only session that ALREADY ran a PLANNER_RESPONSE before crashing mid-turn -> MUST continue via `send-message` on SAME session!
+    const calls2 = [];
+    rp.agyClient = {
+      execAgentApi: async (args) => {
+        calls2.push([...args]);
+        const promptArg = String(args[args.length - 1] || '');
+        if (args[0] === 'new-conversation') {
+          await fs.writeFile(
+            path.join(midLogDir, 'transcript.jsonl'),
+            [
+              JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: promptArg }),
+              JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'read_file', args: { Path: '"a.js"' } }] }),
+              JSON.stringify({ step_index: 2, type: 'GENERIC', content: 'file contents' }),
+            ].join('\n') + '\n',
+            'utf8',
+          );
+          return { stdout: `conversation_id: ${midConvId}\n`, stderr: '' };
+        }
+        await fs.appendFile(
+          path.join(midLogDir, 'transcript.jsonl'),
+          [
+            JSON.stringify({ step_index: 3, type: 'SYSTEM_MESSAGE', content: `sender=system content=${promptArg}` }),
+            JSON.stringify({
+              step_index: 4,
+              type: 'PLANNER_RESPONSE',
+              content: '续跑通过。\n```review-hub-json\n{"verdict":"pass","patch_risk":"none","summary":"同会话续跑通过","issues":[]}\n```',
+            }),
+          ].join('\n') + '\n',
+          'utf8',
+        );
+        return { stdout: 'OK', stderr: '' };
+      },
+      getRunState: async () => 'RUN_STATE_IDLE',
+    };
+
+    const res2 = await runEndpointTurn({
+      endpoint: {
+        id: 'reviewer1',
+        provider: 'agy',
+        mode: 'new',
+        sessionId: null,
+        pollIntervalMs: 25,
+        retryDelaysMs: [30, 30, 30],
+        silentCrashConfirmMs: 40,
+        launchStallConfirmMs: 40,
+      },
+      role: 'reviewer1',
+      writePolicy: 'read-only',
+      useReadonlyProfile: true,
+      expectStructuredJson: true,
+      promptText: 'audit',
+      promptFilePath: path.join(root, 'p2.md'),
+      replyFilePath: '',
+      shortTitle: 'mid-crash',
+      attemptNonce: 'nonce-mid-crash',
+      runtimePaths: rp,
+    });
+    assert.equal(res2.sessionId, midConvId);
+    assert.equal(calls2.length, 2);
+    assert.equal(calls2[0][0], 'new-conversation');
+    assert.equal(calls2[1][0], 'send-message');
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
